@@ -3,6 +3,19 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# Large model weights -- do not commit to git
+*.weights
+
+# Generated outputs
+snapshot_*.jpg
+output_*.mp4
+detection_log_*.csv
+chart_*.png
+
+# Temp / internal scripts
+_*.py
+_*.txt
+
 # C extensions
 *.so
 

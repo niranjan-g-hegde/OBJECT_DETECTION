@@ -1,0 +1,14 @@
+# Core dependencies
+opencv-python==4.13.0.92
+numpy==2.4.4
+pandas==3.0.2
+matplotlib==3.10.8
+pillow==12.2.0
+
+# YOLOv8 (Ultralytics) -- modern YOLO with training + fine-tuning support
+ultralytics>=8.0.0
+
+# PyTorch (auto-installed with ultralytics -- listed for clarity)
+# torch>=2.0.0
+# torchvision>=0.15.0
+# For GPU: install manually from https://pytorch.org/get-started/locally/
