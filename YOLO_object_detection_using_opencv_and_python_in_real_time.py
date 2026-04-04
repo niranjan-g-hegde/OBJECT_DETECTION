@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Real-Time Object Detection  --  YOLOv8
-========================================
-TWO MODES:
+Real-Time Object Detection & Tracking  --  YOLOv8
+===================================================
 
+A single-file, production-style CV pipeline covering detection, tracking,
+counting, analytics, and deployment — built for interview discussion.
+
+TWO MODES:
   MODE 1  --mode 1   Webcam + ByteTrack object tracking
     Opens webcam. Every detected object gets a persistent Track ID.
     The same person/car/object keeps the same ID across all frames.
@@ -15,6 +18,21 @@ TWO MODES:
     Runs YOLOv8 detection on each frame.
     Saves annotated output video automatically.
 
+Features at a glance:
+  - Per-class live HUD counter            (draw_hud)
+  - Line-crossing / ROI counting          (draw_counting_line)
+  - Polygon zone intrusion detection      (parse_zone_points, draw_zone, point_in_zone)
+  - Motion trails with fading polylines   (draw_trails, --trails)
+  - Speed estimation (px/s or km/h)       (--show-speed, --ppm)
+  - Best-frame capture per tracked object (saved on exit)
+  - Low-confidence / false-positive log   (--log-low-conf)
+  - YAML config file for all settings     (--config)
+  - ONNX export and inference             (--export-onnx, --model model.onnx)
+  - Evaluation metrics (mAP, P, R)        (--evaluate --eval-data)
+  - CSV log, analytics chart, session summary
+  - Threaded video I/O for performance
+  - See also: api_server.py (FastAPI), Dockerfile, tests/
+
 Usage:
   python script.py --mode 1                         # webcam + tracking
   python script.py --mode 2 --source myvideo.mp4    # video file
@@ -22,6 +40,10 @@ Usage:
   python script.py --mode 2 --source clip.mp4 --gpu # video + GPU
   python script.py --mode 1 --preset everyday       # common interview objects only
   python script.py --mode 1 --classes "person,cell phone,bottle,car"
+  python script.py --mode 1 --trails --show-speed --ppm 25  # trails + km/h speed
+  python script.py --mode 1 --zone-points "0.2,0.3 0.8,0.3 0.8,0.8 0.2,0.8"
+  python script.py --config config.yaml             # load settings from YAML
+  python script.py --evaluate --eval-data data.yaml # compute mAP metrics
 
 Live keyboard controls (both modes):
   Q / ESC  -- quit
@@ -84,16 +106,26 @@ def normalize_model_name(model_name: str) -> str:
     return model_name if ext else f"{root}.pt"
 
 
-# FILE ROADMAP:
-#   1. Performance helpers        -> threading + CPU utilization
-#   2. Class selection helper     -> maps user class names to COCO IDs
-#   3. Theory block               -> YOLOv8 + ByteTrack explanation
-#   4. Pipeline stages            -> load model, draw boxes, draw HUD
-#   5. Analytics                  -> save chart + print summary
-#   6. Execution loop             -> frame-by-frame runtime logic
-#   7. CLI entry point            -> parse args and launch everything
+# FILE ROADMAP  (read top-to-bottom for interview walkthrough)
+# ─────────────────────────────────────────────────────────────────────────────
+#   Section 1 — Performance helpers        Threading, CPU/GPU thread tuning
+#   Section 2 — Utility functions          Class resolution, model name normalization,
+#                                          ONNX export, evaluation metrics, timestamps
+#   Section 3 — Theory block               How YOLOv8 + ByteTrack work (comments only)
+#   Section 4 — Pipeline stages            load_model, draw_boxes, draw_hud,
+#                                          counting line, zone intrusion, motion trails
+#   Section 5 — Analytics                  save_chart, print_summary
+#   Section 6 — Execution loop             Frame-by-frame runtime: detect → track →
+#                                          draw → count → log → display
+#   Section 7 — CLI entry point            argparse, YAML config, main()
+# ─────────────────────────────────────────────────────────────────────────────
 #
-# Reading the file in this order makes project explanation easier in interviews.
+# Companion files (not in this script):
+#   api_server.py       — FastAPI REST API (POST /detect, GET /health)
+#   Dockerfile          — Container build for the API server
+#   docker-compose.yml  — One-command deployment
+#   config.yaml         — Default YAML config for all flags
+#   tests/              — 47 pytest unit tests
 
 # ══════════════════════════════════════════════════════════════════════════════
 # SECTION 1: PERFORMANCE HELPERS
@@ -247,8 +279,14 @@ class ThreadedVideoWriter:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# SECTION 2: CLASS SELECTION HELPER
+# SECTION 2: UTILITY FUNCTIONS
 # ══════════════════════════════════════════════════════════════════════════════
+#
+# Helper functions used before the main loop starts:
+#   resolve_class_ids / resolve_class_names — map user-friendly names to COCO IDs
+#   ts_to_seconds      — convert ISO timestamps for speed math
+#   export_onnx_model  — export model to ONNX for deployment
+#   evaluate_model     — compute mAP / precision / recall on a validation set
 def resolve_class_ids(model, classes_arg: str | None, preset: str | None):
     """
     Convert user-friendly class names into COCO class IDs.
@@ -377,7 +415,7 @@ def evaluate_model(model_name: str, data_yaml: str, imgsz: int, use_gpu: bool):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# SECTION 3: THEORY BLOCK
+# SECTION 3: THEORY BLOCK  (interview reference — no executable code here)
 # ══════════════════════════════════════════════════════════════════════════════
 #
 # HOW YOLOV8 WORKS
@@ -460,9 +498,18 @@ def evaluate_model(model_name: str, data_yaml: str, imgsz: int, use_gpu: bool):
 # SECTION 4: PIPELINE STAGES
 # ══════════════════════════════════════════════════════════════════════════════
 #
-# Stage 1 of the pipeline:
-#   Load the YOLO model once at startup, choose CPU/GPU device, and precompute
-#   one display color per class for box drawing.
+# These functions implement the core visual pipeline, called from _run_loop():
+#
+#   Stage 1 — load_model()         Load YOLOv8 weights (.pt or .onnx)
+#   Stage 2 — draw_boxes()         Draw bounding boxes + labels + track IDs
+#   Stage 3 — draw_hud()           Overlay FPS / counts / per-class panel
+#   Stage 4 — draw_counting_line() Virtual ROI line for line-crossing analytics
+#   Stage 5 — parse_zone_points()  Parse polygon zone from CLI string
+#             draw_zone()          Render semi-transparent zone overlay
+#             point_in_zone()      Test if an object center is inside the zone
+#   Stage 6 — draw_trails()        Fading polyline trails per tracked object
+#
+# ── Stage 1: Load Model ─────────────────────────────────────────────────────
 def load_model(model_name: str = "yolov8n.pt", use_gpu: bool = False):
     """
     Load a pretrained YOLOv8 model (PyTorch .pt or ONNX .onnx).
@@ -514,9 +561,7 @@ def load_model(model_name: str = "yolov8n.pt", use_gpu: bool = False):
     return model, colors
 
 
-# Stage 2b of the pipeline:
-#   Convert model outputs into visible results by drawing boxes, labels,
-#   confidence scores, and Track IDs (in tracking mode).
+# ── Stage 2: Draw Bounding Boxes ─────────────────────────────────────────────
 def draw_boxes(frame: np.ndarray, results, colors: list, mode: int):
     """
     Draw bounding boxes on the frame for both modes.
@@ -573,9 +618,7 @@ def draw_boxes(frame: np.ndarray, results, colors: list, mode: int):
     return frame, detected
 
 
-# Stage 3 of the pipeline:
-#   Draw a small monitoring dashboard directly on the frame so the user can see
-#   speed, confidence threshold, active mode, and object count in real time.
+# ── Stage 3: Heads-Up Display ────────────────────────────────────────────────
 def draw_hud(frame, fps: float, inf_ms: float, n_objects: int, conf_thresh: float, mode: int, stats: dict | None = None, class_counts: dict | None = None):
     """
     Draw a HUD (Heads-Up Display) box in the top-left corner.
@@ -627,6 +670,8 @@ def draw_hud(frame, fps: float, inf_ms: float, n_objects: int, conf_thresh: floa
     return frame
 
 
+# ── Stage 4: ROI Counting Line ──────────────────────────────────────────────
+
 def draw_counting_line(frame, y_position: int):
     """Draw the virtual ROI line used for line-crossing analytics."""
     cv2.line(frame, (0, y_position), (frame.shape[1], y_position), (255, 180, 0), 2)
@@ -634,6 +679,8 @@ def draw_counting_line(frame, y_position: int):
                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 180, 0), 1)
     return frame
 
+
+# ── Stage 5: Polygon Zone Intrusion ─────────────────────────────────────────
 
 def parse_zone_points(zone_str: str, frame_w: int, frame_h: int) -> np.ndarray | None:
     """
@@ -697,6 +744,8 @@ def point_in_zone(cx: int, cy: int, zone_pts: np.ndarray) -> bool:
     return cv2.pointPolygonTest(zone_pts.astype(np.float32), (float(cx), float(cy)), False) >= 0
 
 
+# ── Stage 6: Motion Trails ──────────────────────────────────────────────────
+
 def draw_trails(frame: np.ndarray, track_positions: dict, colors: list, names: dict):
     """
     Draw motion trails for tracked objects.
@@ -727,12 +776,12 @@ def draw_trails(frame: np.ndarray, track_positions: dict, colors: list, names: d
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# SECTION 5: ANALYTICS
+# SECTION 5: ANALYTICS  (post-processing after frame loop ends)
 # ══════════════════════════════════════════════════════════════════════════════
 #
-# Stage 4a of the pipeline:
-#   Turn the raw detection log into a chart that summarizes what the model saw
-#   during the session.
+# These run after the main loop exits to summarize the session.
+#   save_chart()    — 2-panel Matplotlib chart (class frequency + confidence dist.)
+#   print_summary() — Console table of session stats using Pandas
 def save_chart(df: pd.DataFrame, path: str):
     """
     Save a 2-panel analytics chart to disk using Matplotlib.
@@ -772,9 +821,6 @@ def save_chart(df: pd.DataFrame, path: str):
     print(f"[INFO] Chart saved -> {path}")
 
 
-# Stage 4b of the pipeline:
-#   Print a short console summary after the run ends so the user can quickly
-#   review session-level statistics.
 def print_summary(df: pd.DataFrame):
     """Print a session summary using Pandas statistics."""
     if df.empty:
@@ -797,9 +843,20 @@ def print_summary(df: pd.DataFrame):
 # SECTION 6: EXECUTION LOOP
 # ══════════════════════════════════════════════════════════════════════════════
 #
-# Core execution loop:
-#   Read frame -> run detection/tracking -> draw boxes -> update HUD -> display
-#   frame -> optionally save frame -> log detections for analytics.
+# The main frame-by-frame loop that ties everything together:
+#
+#   while True:
+#     1. Read frame (threaded capture)
+#     2. Run inference (model.track or model.predict)
+#     3. Draw boxes + labels + track IDs
+#     4. Track speed, line crossings, zone intrusion
+#     5. Optionally: draw trails, zone overlay, speed labels
+#     6. Build per-class counts → draw HUD
+#     7. Write frame to video (threaded writer)
+#     8. Display frame → handle keyboard input
+#   On exit:
+#     9. Save CSV log, analytics chart, session summary
+#    10. Save best-frame crops and low-confidence logs
 def _run_loop(
     cap,
     model,
@@ -1130,6 +1187,8 @@ def _run_loop(
 # SECTION 7: CLI ENTRY POINT
 # ══════════════════════════════════════════════════════════════════════════════
 #
+# load_config() — reads a YAML file so users don't have to type long CLI commands.
+# main()        — parses argparse flags, validates input, loads model, starts loop.
 def load_config(config_path: str) -> dict:
     """
     Load a YAML config file and return it as a flat dict of CLI argument names
@@ -1151,9 +1210,9 @@ def load_config(config_path: str) -> dict:
     return {k.replace("_", "-"): v for k, v in raw.items()}
 
 
-# Entry-point controller:
-#   Parse CLI arguments, validate mode/source, load the model, configure output
-#   writer, and then start the main processing loop.
+# ── Entry-point controller ───────────────────────────────────────────────────
+# Parses CLI arguments, validates mode/source, handles early-exit flags
+# (--export-onnx, --evaluate), loads the model, and starts the main loop.
 def main():
     parser = argparse.ArgumentParser(
         description="YOLOv8 Object Detection -- Two Modes",
