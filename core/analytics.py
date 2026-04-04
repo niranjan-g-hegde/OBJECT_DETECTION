@@ -19,6 +19,10 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 
+# ── Timestamp Conversion ──────────────────────────────────────────────────────
+# Used by the speed estimation logic: convert ISO timestamps to seconds
+# so we can compute distance/time between consecutive object appearances.
+
 def ts_to_seconds(timestamp: str) -> float:
     """Convert ISO timestamp string into Unix seconds for speed estimation math."""
     try:
@@ -26,6 +30,12 @@ def ts_to_seconds(timestamp: str) -> float:
     except (ValueError, TypeError):
         return time.time()
 
+
+# ── Detection Chart ──────────────────────────────────────────────────────────
+# Generates a 2-panel analytics chart after a detection session:
+#   Left panel:  bar chart of top 10 detected classes (what was seen most)
+#   Right panel: histogram of confidence scores (model certainty distribution)
+# Uses Agg backend so it works headless (no GUI window needed).
 
 def save_chart(df: pd.DataFrame, path: str):
     """
@@ -38,6 +48,7 @@ def save_chart(df: pd.DataFrame, path: str):
         print("[WARN] No detections to chart.")
         return
 
+    # Panel 1: Which objects were detected most often?
     counts = df["class"].value_counts().head(10)
     fig, axes = plt.subplots(1, 2, figsize=(13, 5))
     fig.suptitle("YOLOv8 Detection Analytics", fontsize=15, fontweight="bold")
@@ -48,6 +59,7 @@ def save_chart(df: pd.DataFrame, path: str):
     axes[0].set_ylabel("Count")
     axes[0].tick_params(axis="x", rotation=30)
 
+    # Panel 2: How confident was the model? (helps tune --conf threshold)
     axes[1].hist(df["confidence"].values, bins=20, color="steelblue", edgecolor="black")
     axes[1].set_title("Confidence Score Distribution")
     axes[1].set_xlabel("Confidence")
@@ -58,6 +70,10 @@ def save_chart(df: pd.DataFrame, path: str):
     plt.close()
     print(f"[INFO] Chart saved -> {path}")
 
+
+# ── Session Summary ──────────────────────────────────────────────────────────
+# Prints key statistics to console at the end of a detection session.
+# Uses Pandas for quick aggregation (value_counts, mean, max).
 
 def print_summary(df: pd.DataFrame):
     """Print a session summary using Pandas statistics."""

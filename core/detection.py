@@ -19,6 +19,9 @@ from .config import CLASS_ALIASES, CLASS_PRESETS
 
 
 # ── Class Resolution ─────────────────────────────────────────────────────────
+# Converts user-friendly class names (--classes "person,mobile") or presets
+# (--preset everyday) into COCO integer class IDs that YOLOv8 understands.
+# Also handles aliases: "mobile" → "cell phone", "bike" → "bicycle", etc.
 
 def resolve_class_ids(model, classes_arg: str | None, preset: str | None):
     """
@@ -34,6 +37,7 @@ def resolve_class_ids(model, classes_arg: str | None, preset: str | None):
     """
     requested = []
 
+    # Collect class names from preset and/or explicit --classes arg
     if preset:
         requested.extend(CLASS_PRESETS[preset])
 
@@ -41,17 +45,18 @@ def resolve_class_ids(model, classes_arg: str | None, preset: str | None):
         requested.extend([item.strip().lower() for item in classes_arg.split(",") if item.strip()])
 
     if not requested:
-        return None, []
+        return None, []  # None means "detect all COCO classes"
 
+    # Map each name to its integer ID in the model's class list
     normalized_to_id = {name.lower(): idx for idx, name in model.names.items()}
     class_ids = []
     warnings = []
 
     for raw_name in requested:
-        name = CLASS_ALIASES.get(raw_name, raw_name)
+        name = CLASS_ALIASES.get(raw_name, raw_name)  # resolve aliases first
         class_id = normalized_to_id.get(name)
         if class_id is None:
-            warnings.append(raw_name)
+            warnings.append(raw_name)  # name not in COCO — warn user
             continue
         if class_id not in class_ids:
             class_ids.append(class_id)
@@ -80,6 +85,8 @@ def resolve_class_names(model, classes_arg: str | None):
 
 
 # ── Drawing Functions ────────────────────────────────────────────────────────
+# All OpenCV drawing happens here: bounding boxes, text labels, HUD overlay.
+# Each function takes a frame (numpy array) and returns the modified frame.
 
 def draw_boxes(frame: np.ndarray, results, colors: list, mode: int):
     """
@@ -184,6 +191,9 @@ def draw_counting_line(frame, y_position: int):
 
 
 # ── Polygon Zone Intrusion ───────────────────────────────────────────────────
+# Zone intrusion detection: user defines a polygon region on the frame.
+# Any object whose center falls inside the polygon is counted as "in zone".
+# Uses OpenCV's pointPolygonTest (ray-casting algorithm under the hood).
 
 def parse_zone_points(zone_str: str, frame_w: int, frame_h: int) -> np.ndarray | None:
     """
@@ -235,6 +245,9 @@ def point_in_zone(cx: int, cy: int, zone_pts: np.ndarray) -> bool:
 
 
 # ── Motion Trails ────────────────────────────────────────────────────────────
+# Draws fading polylines connecting recent center positions per tracked object.
+# Older segments are thinner and dimmer, newest segments are thick and bright.
+# This gives a visual "tail" showing where each object has been.
 
 def draw_trails(frame: np.ndarray, track_positions: dict, colors: list, names: dict):
     """

@@ -14,11 +14,14 @@ import os
 import yaml
 
 # ── Paths & Defaults ─────────────────────────────────────────────────────────
+# BASE_DIR is the project root (parent of core/). All output goes under OUTPUT_DIR.
+# These are module-level so any part of the system can import them.
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT_DIR = os.path.join(BASE_DIR, "output")
-DEFAULT_CONF = 0.5
-FPS_WINDOW = 30
-MAX_BEST_FRAMES = 500
+DEFAULT_CONF = 0.5          # minimum confidence to show a detection
+FPS_WINDOW = 30             # rolling average window size for FPS calculation
+MAX_BEST_FRAMES = 500       # cap on stored best-frame crops (memory safety)
 
 
 def _ensure_output_dirs(output_dir: str) -> None:
@@ -27,11 +30,16 @@ def _ensure_output_dirs(output_dir: str) -> None:
         os.makedirs(os.path.join(output_dir, sub), exist_ok=True)
 
 
+# Create output dirs on import so they're always ready
 _ensure_output_dirs(OUTPUT_DIR)
 
 # ── Class Presets & Aliases ──────────────────────────────────────────────────
+# Presets are named groups of COCO classes for quick filtering.
+# Users pick a preset via --preset instead of listing classes manually.
+# Aliases map common informal names to official COCO class names.
+
 CLASS_PRESETS = {
-    "everyday": [
+    "everyday": [                                  # common indoor + outdoor objects
         "person", "cell phone", "mouse", "bottle", "cup",
         "car", "motorcycle", "bicycle", "bus", "truck", "book", "laptop"
     ],
@@ -40,13 +48,17 @@ CLASS_PRESETS = {
 }
 
 CLASS_ALIASES = {
-    "mobile": "cell phone",
+    "mobile": "cell phone",      # user says "mobile" → we map to COCO "cell phone"
     "phone": "cell phone",
     "mobile phone": "cell phone",
     "bike": "bicycle",
     "motorbike": "motorcycle",
 }
 
+
+# ── YAML Config Loader ──────────────────────────────────────────────────────
+# Allows users to store all settings in a YAML file instead of long CLI commands.
+# Keys are normalized (underscores → hyphens) so argparse merges them directly.
 
 def load_config(config_path: str) -> dict:
     """

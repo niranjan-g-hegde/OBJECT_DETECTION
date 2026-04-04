@@ -20,11 +20,18 @@ from ultralytics import YOLO
 from .config import OUTPUT_DIR
 
 
+# ── Name Normalization ────────────────────────────────────────────────────────
+# Users can pass "yolov8m" without extension; we auto-append ".pt"
+
 def normalize_model_name(model_name: str) -> str:
     """Append `.pt` when the user passes a bare YOLO model name like `yolov8m`."""
     root, ext = os.path.splitext(model_name)
     return model_name if ext else f"{root}.pt"
 
+
+# ── Model Loading ────────────────────────────────────────────────────────────
+# Supports both .pt (PyTorch) and .onnx (ONNX Runtime) model files.
+# Returns (model, colors) — colors are consistent per class for drawing.
 
 def load_model(model_name: str = "yolov8n.pt", use_gpu: bool = False):
     """
@@ -44,11 +51,14 @@ def load_model(model_name: str = "yolov8n.pt", use_gpu: bool = False):
     model_name = normalize_model_name(model_name)
     is_onnx = model_name.endswith(".onnx")
 
+    # Ultralytics YOLO() auto-detects .pt vs .onnx and loads the right backend
     model = YOLO(model_name)
 
     if is_onnx:
+        # ONNX models use onnxruntime — typically 1.5-3x faster on CPU
         print(f"[INFO] ONNX model loaded: {model_name} (onnxruntime backend)")
     else:
+        # PyTorch models: check GPU availability, fallback to CPU if needed
         if use_gpu and not torch.cuda.is_available():
             print("[WARN] CUDA GPU requested, but this PyTorch build has no CUDA support.")
             print("[WARN] Falling back to CPU. Install CUDA-enabled PyTorch to use --gpu.")
@@ -58,21 +68,31 @@ def load_model(model_name: str = "yolov8n.pt", use_gpu: bool = False):
         model.to(device)
         print(f"[INFO] YOLOv8 loaded: {model_name} | device={device.upper()} | {len(model.names)} classes")
 
+    # Generate a unique, reproducible color per class for bounding box drawing
     rng = np.random.default_rng(seed=42)
     colors = rng.integers(50, 255, size=(len(model.names), 3)).tolist()
 
     return model, colors
 
 
+# ── ONNX Export ──────────────────────────────────────────────────────────────
+# Converts a .pt model to ONNX format for faster CPU inference in production.
+# Dynamic shapes allow variable input sizes without re-exporting.
+
 def export_onnx_model(model_name: str, imgsz: int, use_gpu: bool):
     """Export the selected YOLO model to ONNX format for deployment."""
     model_path = normalize_model_name(model_name)
     export_model = YOLO(model_path)
-    half = use_gpu and torch.cuda.is_available()
+    half = use_gpu and torch.cuda.is_available()  # FP16 only on GPU
     print(f"[INFO] Exporting {model_path} -> ONNX | imgsz={imgsz} | half={half}")
     onnx_path = export_model.export(format="onnx", imgsz=imgsz, dynamic=True, half=half)
     print(f"[INFO] ONNX export complete -> {onnx_path}")
 
+
+# ── Model Evaluation ─────────────────────────────────────────────────────────
+# Runs the model against a validation dataset and computes standard
+# object detection metrics: mAP@0.5, mAP@0.5:0.95, Precision, Recall.
+# Results are printed to console AND saved to CSV for later comparison.
 
 def evaluate_model(model_name: str, data_yaml: str, imgsz: int, use_gpu: bool):
     """
@@ -85,16 +105,18 @@ def evaluate_model(model_name: str, data_yaml: str, imgsz: int, use_gpu: bool):
     model = YOLO(model_path)
     device = "cuda" if use_gpu and torch.cuda.is_available() else "cpu"
 
+    # Ultralytics .val() runs the full COCO-style evaluation pipeline
     print(f"[INFO] Evaluating {model_path} on {data_yaml} | device={device} | imgsz={imgsz}")
     results = model.val(data=data_yaml, imgsz=imgsz, device=device, verbose=True)
 
+    # Extract the 4 key metrics from the results object
     metrics = {
         "model": model_path,
         "dataset": data_yaml,
-        "mAP50": float(results.box.map50),
-        "mAP50_95": float(results.box.map),
-        "precision": float(results.box.mp),
-        "recall": float(results.box.mr),
+        "mAP50": float(results.box.map50),       # mAP at IoU=0.5
+        "mAP50_95": float(results.box.map),       # mAP averaged over IoU 0.5-0.95
+        "precision": float(results.box.mp),        # mean precision across classes
+        "recall": float(results.box.mr),           # mean recall across classes
     }
 
     print("\n" + "=" * 50)
@@ -108,6 +130,7 @@ def evaluate_model(model_name: str, data_yaml: str, imgsz: int, use_gpu: bool):
     print(f"  Recall      : {metrics['recall']:.4f}")
     print("=" * 50)
 
+    # Save to CSV so multiple evaluations can be compared over time
     csv_path = os.path.join(OUTPUT_DIR, "eval", f"eval_results_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv")
     pd.DataFrame([metrics]).to_csv(csv_path, index=False)
     print(f"[INFO] Evaluation results saved -> {csv_path}")
