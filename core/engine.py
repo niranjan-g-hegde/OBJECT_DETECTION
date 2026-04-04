@@ -71,30 +71,39 @@ def run_loop(
     MODE 1: model.track() with persist=True  -> ByteTrack tracking
     MODE 2: model.predict()                  -> per-frame detection only
     """
+    # ── State initialization ────────────────────────────────────────────────
+    # FPS is computed as a rolling average over the last FPS_WINDOW frames
     fps_buffer = deque(maxlen=FPS_WINDOW)
-    detection_log = []
+    detection_log = []                             # accumulates all detections for CSV export
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     frame_num = 0
-    unique_ids = set()
-    unique_ids_by_class = defaultdict(set)
-    line_cross_ids = set()
+
+    # ── Tracking state (Mode 1 only) ─────────────────────────────────────
+    unique_ids = set()                             # all track IDs ever seen
+    unique_ids_by_class = defaultdict(set)         # track IDs grouped by class name
+    line_cross_ids = set()                         # IDs that already crossed the ROI line
     line_cross_count = 0
-    track_history = {}
-    track_positions = defaultdict(lambda: deque(maxlen=max(trail_length, 2)))
+    track_history = {}                             # last known position per track ID (for speed calc)
+    track_positions = defaultdict(lambda: deque(maxlen=max(trail_length, 2)))  # trail history per ID
+
+    # ── ROI line & zone (lazy-initialized on first frame) ────────────────
     line_y_position = None
-    auto_snapshot_classes = auto_snapshot_classes or set()
-    snapshot_ids = set()
-    snapshots_dir = os.path.join(OUTPUT_DIR, "snapshots")
-    if auto_snapshot_classes:
-        os.makedirs(snapshots_dir, exist_ok=True)
-    best_frames = {}
-    low_conf_log = []
     zone_pts = None
     zone_initialized = False
 
+    # ── Snapshot & best-frame state ──────────────────────────────────────
+    auto_snapshot_classes = auto_snapshot_classes or set()
+    snapshot_ids = set()                           # IDs already snapshotted (avoid duplicates)
+    snapshots_dir = os.path.join(OUTPUT_DIR, "snapshots")
+    if auto_snapshot_classes:
+        os.makedirs(snapshots_dir, exist_ok=True)
+    best_frames = {}                               # {track_id: {conf, crop, class}} highest-conf crop
+    low_conf_log = []                              # borderline detections for false-positive analysis
+
     try:
         while True:
+            # ── 1. READ FRAME ────────────────────────────────────────────
             t_frame = time.perf_counter()
             ret, frame = cap.read()
             if not ret:
@@ -103,31 +112,42 @@ def run_loop(
                 break
 
             frame_num += 1
+
+            # Lazy-init ROI line position on first frame (needs frame height)
             if line_y_position is None:
                 line_y_position = int(frame.shape[0] * line_y_ratio)
 
+            # Lazy-init polygon zone (needs frame dimensions)
             if not zone_initialized:
                 zone_pts = parse_zone_points(zone_points_str, frame.shape[1], frame.shape[0])
                 zone_initialized = True
                 if zone_pts is not None:
                     print(f"[INFO] Zone polygon: {len(zone_pts)} vertices")
 
+            # ── 2. RUN INFERENCE ─────────────────────────────────────────
+            # Every 5th frame, drop conf threshold to catch borderline detections
+            # for the low-confidence log (false-positive analysis)
             use_low_conf = log_low_conf and frame_num % 5 == 0
             effective_conf = low_conf_threshold if use_low_conf else conf_thresh
 
             t_inf = time.perf_counter()
             if mode == 1:
+                # ByteTrack tracking: persist=True keeps IDs across frames
                 results = model.track(
                     frame, conf=effective_conf, persist=True,
                     verbose=False, classes=class_ids, imgsz=imgsz,
                 )[0]
             else:
+                # Standard per-frame detection (no tracking)
                 results = model.predict(
                     frame, conf=effective_conf, verbose=False,
                     classes=class_ids, imgsz=imgsz,
                 )[0]
             inf_ms = (time.perf_counter() - t_inf) * 1000
 
+            # ── 3. LOW-CONFIDENCE LOGGING ────────────────────────────────
+            # On low-conf frames, log borderline detections then filter them out
+            # so they don't appear on screen but are captured for analysis
             if use_low_conf and results.boxes is not None:
                 for box in results.boxes:
                     c = float(box.conf[0])
@@ -145,10 +165,14 @@ def run_loop(
                     mask = results.boxes.conf >= conf_thresh
                     results.boxes = results.boxes[mask]
 
+            # ── 4. DRAW BOXES + LABELS ───────────────────────────────────
             frame, detected = draw_boxes(frame, results, colors, mode)
             if mode == 1 and line_y_position is not None:
                 frame = draw_counting_line(frame, line_y_position)
 
+            # ── 5. PER-DETECTION ANALYTICS ───────────────────────────────
+            # For each detected object: track IDs, compute speed, check line
+            # crossing, check zone intrusion, save best-frames and snapshots
             ts = datetime.now().isoformat()
             for item in detected:
                 track_id = item["track_id"]
@@ -158,6 +182,8 @@ def run_loop(
                 if track_id is not None:
                     unique_ids.add(track_id)
                     unique_ids_by_class[item["class"]].add(track_id)
+
+                    # Speed estimation: distance / time between consecutive appearances
                     prev = track_history.get(track_id)
                     if prev:
                         dt = max(ts_to_seconds(ts) - prev["timestamp_s"], 1e-6)
@@ -165,6 +191,7 @@ def run_loop(
                         dy = item["center_y"] - prev["center_y"]
                         speed_px_s = min(float((dx * dx + dy * dy) ** 0.5 / dt), 1e6)
 
+                        # Line crossing: detect when object crosses the ROI line
                         prev_side = prev["center_y"] < line_y_position
                         curr_side = item["center_y"] < line_y_position
                         if prev_side != curr_side and track_id not in line_cross_ids:
@@ -178,11 +205,13 @@ def run_loop(
                         "timestamp_s": ts_to_seconds(ts),
                     }
 
+                    # Store position for trail drawing
                     if trail_length > 0:
                         track_positions[track_id].append(
                             (item["center_x"], item["center_y"], item["class_id"])
                         )
 
+                    # Best-frame capture: keep highest-confidence crop per track ID
                     if mode == 1:
                         prev_best = best_frames.get(track_id)
                         should_store = (
@@ -202,6 +231,7 @@ def run_loop(
                                     "class": item["class"],
                                 }
 
+                    # Auto-snapshot: save frame when target class first appears
                     if auto_snapshot_classes and item["class"] in auto_snapshot_classes and track_id not in snapshot_ids:
                         snapshot_path = os.path.join(
                             snapshots_dir,
@@ -219,6 +249,7 @@ def run_loop(
                     if not cv2.imwrite(snapshot_path, frame):
                         print(f"[WARN] Failed to write snapshot: {snapshot_path}")
 
+                # Zone intrusion check
                 item["line_crossed"] = line_crossed
                 item["speed_px_s"] = speed_px_s
                 in_zone = False
@@ -239,13 +270,16 @@ def run_loop(
                     "zone_inside": in_zone,
                 })
 
+            # ── 6. FPS CALCULATION ───────────────────────────────────────
             fps_buffer.append(1.0 / max(time.perf_counter() - t_frame, 1e-6))
             fps = float(np.mean(fps_buffer))
 
+            # Progress indicator for video mode (every 30 frames)
             if mode == 2 and frame_num % 30 == 0 and total_frames > 0:
                 pct = frame_num / total_frames * 100
                 print(f"\r[INFO] {frame_num}/{total_frames} ({pct:.1f}%)  FPS:{fps:.1f}  Objects:{len(detected)}", end="")
 
+            # ── 7. DRAW OVERLAYS (speed, trails, zones, HUD) ───────────
             if show_speed and mode == 1:
                 for item in detected:
                     if item["track_id"] is None or item["speed_px_s"] is None:
@@ -282,11 +316,13 @@ def run_loop(
 
             frame = draw_hud(frame, fps, inf_ms, len(detected), conf_thresh, mode, stats=stats, class_counts=class_counts)
 
+            # ── 8. WRITE FRAME + DISPLAY ─────────────────────────────────
             if writer:
                 writer.write(frame)
 
             cv2.imshow(f"YOLOv8 -- Mode {mode} (Q to quit)", frame)
 
+            # ── 9. KEYBOARD INPUT ────────────────────────────────────────
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
                 break
@@ -311,6 +347,8 @@ def run_loop(
             writer.release()
         cv2.destroyAllWindows()
 
+    # ── 10. SESSION CLEANUP & EXPORT ─────────────────────────────────────
+    # Save CSV detection log, analytics chart, and session summary
     if detection_log:
         df = pd.DataFrame(detection_log)
         csv_path = os.path.join(OUTPUT_DIR, "logs", f"detection_log_{timestamp}.csv")
@@ -329,6 +367,7 @@ def run_loop(
                 for class_name, ids in sorted(unique_ids_by_class.items()):
                     print(f"       {class_name}: {len(ids)}")
 
+    # Save best-frame crops (highest-confidence image per tracked object)
     if best_frames:
         best_dir = os.path.join(OUTPUT_DIR, "best_frames", f"session_{timestamp}")
         os.makedirs(best_dir, exist_ok=True)
@@ -339,6 +378,7 @@ def run_loop(
                 saved += 1
         print(f"[INFO] Best-frame crops saved -> {best_dir}/ ({saved}/{len(best_frames)} objects)")
 
+    # Save low-confidence detection log for false-positive analysis
     if low_conf_log:
         lc_path = os.path.join(OUTPUT_DIR, "logs", f"low_conf_log_{timestamp}.csv")
         try:
