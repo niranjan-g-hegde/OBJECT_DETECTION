@@ -153,6 +153,24 @@ C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_
 C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday --threads 16 --io-queue 16
 ```
 
+### Webcam with trails + speed + zone intrusion (full demo)
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday --trails --show-speed --ppm 25 --zone-points "0.2,0.3 0.8,0.3 0.8,0.8 0.2,0.8"
+```
+
+### Webcam with trails + speed (no zone)
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday --trails --show-speed
+```
+
+### Load settings from config file
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --config config.yaml
+```
+
 ### Detect only people and vehicles
 
 ```powershell
@@ -165,10 +183,42 @@ C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_
 C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --preset traffic --snapshot-classes "person"
 ```
 
+### Log low-confidence / borderline detections
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday --log-low-conf --low-conf-thresh 0.2
+```
+
 ### Export to ONNX
 
 ```powershell
 C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --model yolov8n --imgsz 640 --export-onnx
+```
+
+### Evaluate model (mAP, precision, recall)
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --evaluate --eval-data datasets/custom_objects/data.yaml --model yolov8n
+```
+
+### Run tests (59 tests)
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe -m pytest tests/ -v
+```
+
+### Start REST API server
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe -m uvicorn api_server:app --host 0.0.0.0 --port 8000
+```
+
+### Test API with curl
+
+```powershell
+curl -X POST http://localhost:8000/detect -F "file=@photo.jpg"
+curl http://localhost:8000/health
+curl http://localhost:8000/classes
 ```
 
 ## Output artifacts
