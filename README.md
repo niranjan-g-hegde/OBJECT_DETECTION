@@ -37,6 +37,8 @@ OBJECT_DETECTION/
 ├── api_server.py            # FastAPI REST API for HTTP inference
 ├── app_streamlit.py         # Streamlit browser UI
 ├── train_custom_yolov8.py   # Custom model fine-tuning script
+├── prepare_coco_subset.py   # Download COCO dataset (Step 1)
+├── expand_dataset.py        # Expand dataset with more images (Step 2)
 ├── config.yaml              # Default YAML configuration
 ├── tests/test_detection.py  # 59 pytest unit tests
 ├── Dockerfile               # Container build for API server
@@ -172,15 +174,46 @@ output/
 
 ## Training
 
-Custom model fine-tuning on a 12-class COCO subset (person, cell phone, mouse, bottle, cup, car, bicycle, motorcycle, bus, truck, book, laptop):
+Custom model fine-tuning on a 12-class COCO subset (person, cell phone, mouse, bottle, cup, car, bicycle, motorcycle, bus, truck, book, laptop).
+
+### Step 1: Download initial dataset
 
 ```powershell
-# Train with expanded dataset (3000 train / 600 val images)
-python train_custom_yolov8.py --data datasets/custom_objects/data.yaml --model yolov8s.pt --epochs 100
-
-# Use trained model for detection
-python main.py --mode 1 --model runs/detect/train/weights/best.pt --preset everyday
+python prepare_coco_subset.py --train-samples 1500 --val-samples 300
 ```
+
+This downloads COCO images via fiftyone and exports them in YOLO format to `datasets/custom_objects/`.
+
+### Step 2: Expand dataset (optional, for better accuracy)
+
+```powershell
+python expand_dataset.py --extra-train 1500 --extra-val 300
+```
+
+Adds more images on top of existing ones. Larger datasets = better model accuracy.
+
+### Step 3: Train the model
+
+```powershell
+python train_custom_yolov8.py --data datasets/custom_objects/data.yaml --model yolov8s.pt --epochs 100
+```
+
+Training outputs go to `runs/train/custom_objects/`. YOLOv8 has built-in early stopping (patience=50), so 100 epochs is safe.
+
+### Step 4: Use the trained model
+
+```powershell
+python main.py --mode 1 --model runs/train/custom_objects/weights/best.pt --preset everyday
+```
+
+### Training files
+
+| File | Purpose |
+|---|---|
+| `prepare_coco_subset.py` | Download initial COCO dataset (1500 train / 300 val) |
+| `expand_dataset.py` | Add more images to grow the dataset |
+| `train_custom_yolov8.py` | Fine-tune YOLOv8 on the custom dataset |
+| `datasets/custom_objects/data.yaml` | Dataset config (12 classes, paths) |
 
 ## REST API (FastAPI)
 
