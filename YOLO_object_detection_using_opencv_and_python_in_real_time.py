@@ -76,9 +76,18 @@ from ultralytics import YOLO  # pip install ultralytics
 
 # ── Settings ──────────────────────────────────────────────────────────────────
 BASE_DIR     = os.path.dirname(os.path.abspath(__file__))  # folder of this script
+OUTPUT_DIR   = os.path.join(BASE_DIR, "output")            # all outputs go here
 DEFAULT_CONF = 0.5     # only show detections with confidence > 50%
 FPS_WINDOW   = 30      # smooth FPS over last 30 frames
 MAX_BEST_FRAMES = 500  # cap stored best-frame crops to prevent RAM exhaustion
+
+# Ensure the output directory tree exists at import time
+os.makedirs(os.path.join(OUTPUT_DIR, "videos"), exist_ok=True)
+os.makedirs(os.path.join(OUTPUT_DIR, "logs"), exist_ok=True)
+os.makedirs(os.path.join(OUTPUT_DIR, "charts"), exist_ok=True)
+os.makedirs(os.path.join(OUTPUT_DIR, "snapshots"), exist_ok=True)
+os.makedirs(os.path.join(OUTPUT_DIR, "best_frames"), exist_ok=True)
+os.makedirs(os.path.join(OUTPUT_DIR, "eval"), exist_ok=True)
 
 # Built-in class groups so you can focus detection on relevant objects instead of
 # scanning all 80 COCO classes every time. Fewer target classes often means a
@@ -243,6 +252,7 @@ class ThreadedVideoWriter:
         self.writer = cv2.VideoWriter(path, fourcc, fps, size)
         self.queue = queue.Queue(maxsize=queue_size)
         self.stopped = False
+        self.dropped_frames = 0
         if not self.writer.isOpened():
             self.stopped = True
             raise RuntimeError(f"Cannot open video writer for: {path}")
@@ -260,13 +270,14 @@ class ThreadedVideoWriter:
     def write(self, frame):
         if self.stopped:
             return
-        # If the queue is full, drop the oldest pending frame instead of blocking
-        # the main inference loop.
         if self.queue.full():
             try:
                 self.queue.get_nowait()
             except queue.Empty:
                 pass
+            self.dropped_frames += 1
+            if self.dropped_frames % 50 == 1:
+                print(f"[WARN] VideoWriter queue full — dropped {self.dropped_frames} frames total")
         self.queue.put(frame.copy())
 
     def release(self):
@@ -277,6 +288,8 @@ class ThreadedVideoWriter:
         self.stopped = True
         self._thread.join(timeout=5.0)
         self.writer.release()
+        if self.dropped_frames:
+            print(f"[WARN] VideoWriter total dropped frames: {self.dropped_frames}")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -349,7 +362,10 @@ def resolve_class_names(model, classes_arg: str | None):
 
 def ts_to_seconds(timestamp: str) -> float:
     """Convert ISO timestamp string into Unix seconds for speed estimation math."""
-    return datetime.fromisoformat(timestamp).timestamp()
+    try:
+        return datetime.fromisoformat(timestamp).timestamp()
+    except (ValueError, TypeError):
+        return time.time()  # fallback to current time on malformed input
 
 
 def export_onnx_model(model_name: str, imgsz: int, use_gpu: bool):
@@ -409,7 +425,7 @@ def evaluate_model(model_name: str, data_yaml: str, imgsz: int, use_gpu: bool):
     print("=" * 50)
 
     # Save metrics to CSV
-    csv_path = os.path.join(BASE_DIR, f"eval_results_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv")
+    csv_path = os.path.join(OUTPUT_DIR, "eval", f"eval_results_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv")
     pd.DataFrame([metrics]).to_csv(csv_path, index=False)
     print(f"[INFO] Evaluation results saved -> {csv_path}")
     return metrics
@@ -900,7 +916,7 @@ def _run_loop(
     line_y_position = None
     auto_snapshot_classes = auto_snapshot_classes or set()
     snapshot_ids = set()
-    snapshots_dir = os.path.join(BASE_DIR, "snapshots")
+    snapshots_dir = os.path.join(OUTPUT_DIR, "snapshots")
     if auto_snapshot_classes:
         os.makedirs(snapshots_dir, exist_ok=True)
     # best_frames: for each track ID, store the highest-confidence detection
@@ -936,11 +952,18 @@ def _run_loop(
             # MODE 1: model.track() — detect + assign/maintain Track IDs via ByteTrack
             # persist=True tells the tracker to remember IDs between frames
             # MODE 2: model.predict() — standard per-frame detection, no tracking
+            #
+            # Low-conf optimization: every 5th frame, run inference at the lower
+            # threshold so we capture borderline detections in a single pass instead
+            # of running model.predict() twice (which would halve throughput).
+            use_low_conf = log_low_conf and frame_num % 5 == 0
+            effective_conf = low_conf_threshold if use_low_conf else conf_thresh
+
             t_inf = time.perf_counter()
             if mode == 1:
                 results = model.track(
                     frame,
-                    conf=conf_thresh,
+                    conf=effective_conf,
                     persist=True,
                     verbose=False,
                     classes=class_ids,
@@ -949,38 +972,37 @@ def _run_loop(
             else:
                 results = model.predict(
                     frame,
-                    conf=conf_thresh,
+                    conf=effective_conf,
                     verbose=False,
                     classes=class_ids,
                     imgsz=imgsz,
                 )[0]
             inf_ms = (time.perf_counter() - t_inf) * 1000
 
+            # When low-conf logging is active, extract borderline detections before
+            # filtering. These are detections the model is unsure about — useful for
+            # reviewing false positives and improving model performance.
+            if use_low_conf and results.boxes is not None:
+                for box in results.boxes:
+                    c = float(box.conf[0])
+                    if c < conf_thresh:
+                        cid = int(box.cls[0])
+                        x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+                        low_conf_log.append({
+                            "frame": frame_num,
+                            "timestamp": datetime.now().isoformat(),
+                            "class": results.names.get(cid, f"class_{cid}"),
+                            "confidence": round(c, 4),
+                            "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                        })
+                # Filter results back to conf_thresh for drawing
+                if results.boxes is not None and len(results.boxes):
+                    mask = results.boxes.conf >= conf_thresh
+                    results.boxes = results.boxes[mask]
+
             frame, detected = draw_boxes(frame, results, colors, mode)
             if mode == 1 and line_y_position is not None:
                 frame = draw_counting_line(frame, line_y_position)
-
-            # Low-confidence logging: capture borderline detections every 5 frames
-            # These are detections between low_conf_threshold and conf_thresh —
-            # objects the model is unsure about, useful for reviewing false positives.
-            if log_low_conf and frame_num % 5 == 0:
-                low_results = model.predict(
-                    frame, conf=low_conf_threshold, verbose=False,
-                    classes=class_ids, imgsz=imgsz,
-                )[0]
-                if low_results.boxes is not None:
-                    for box in low_results.boxes:
-                        c = float(box.conf[0])
-                        if c < conf_thresh:
-                            cid = int(box.cls[0])
-                            x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
-                            low_conf_log.append({
-                                "frame": frame_num,
-                                "timestamp": datetime.now().isoformat(),
-                                "class": low_results.names.get(cid, f"class_{cid}"),
-                                "confidence": c,
-                                "x1": x1, "y1": y1, "x2": x2, "y2": y2,
-                            })
 
             # Store every detection so we can create CSV logs and analytics charts later.
             ts = datetime.now().isoformat()
@@ -1043,8 +1065,8 @@ def _run_loop(
                             snapshots_dir,
                             f"{item['class'].replace(' ', '_')}_id{track_id}_{timestamp}_{frame_num}.jpg",
                         )
-                        cv2.imwrite(snapshot_path, frame)
-                        print(f"\n[INFO] Auto snapshot -> {snapshot_path}")
+                        if not cv2.imwrite(snapshot_path, frame):
+                            print(f"[WARN] Failed to write snapshot: {snapshot_path}")
                         snapshot_ids.add(track_id)
 
                 elif auto_snapshot_classes and item["class"] in auto_snapshot_classes:
@@ -1052,8 +1074,8 @@ def _run_loop(
                         snapshots_dir,
                         f"{item['class'].replace(' ', '_')}_frame{frame_num}_{timestamp}.jpg",
                     )
-                    cv2.imwrite(snapshot_path, frame)
-                    print(f"\n[INFO] Auto snapshot -> {snapshot_path}")
+                    if not cv2.imwrite(snapshot_path, frame):
+                        print(f"[WARN] Failed to write snapshot: {snapshot_path}")
 
                 item["line_crossed"] = line_crossed
                 item["speed_px_s"] = speed_px_s
@@ -1141,12 +1163,14 @@ def _run_loop(
             if key in (ord("q"), 27):
                 break
             elif key == ord("s"):
-                snap = os.path.join(BASE_DIR, f"snapshot_{timestamp}.jpg")
-                cv2.imwrite(snap, frame)
-                print(f"\n[INFO] Snapshot -> {snap}")
+                snap = os.path.join(OUTPUT_DIR, "snapshots", f"snapshot_{timestamp}.jpg")
+                if cv2.imwrite(snap, frame):
+                    print(f"\n[INFO] Snapshot -> {snap}")
+                else:
+                    print(f"\n[WARN] Failed to write snapshot: {snap}")
             elif key == ord("g"):
                 save_chart(pd.DataFrame(detection_log),
-                           os.path.join(BASE_DIR, f"chart_{timestamp}.png"))
+                           os.path.join(OUTPUT_DIR, "charts", f"chart_{timestamp}.png"))
             elif key in (ord("+"), ord("=")):
                 conf_thresh = min(0.95, round(conf_thresh + 0.05, 2))
                 print(f"\n[INFO] Conf -> {conf_thresh:.2f}")
@@ -1162,10 +1186,13 @@ def _run_loop(
     # Save CSV log + chart on exit
     if detection_log:
         df       = pd.DataFrame(detection_log)
-        csv_path = os.path.join(BASE_DIR, f"detection_log_{timestamp}.csv")
-        df.to_csv(csv_path, index=False)
-        print(f"\n[INFO] Log saved -> {csv_path}")
-        save_chart(df, os.path.join(BASE_DIR, f"detection_chart_{timestamp}.png"))
+        csv_path = os.path.join(OUTPUT_DIR, "logs", f"detection_log_{timestamp}.csv")
+        try:
+            df.to_csv(csv_path, index=False)
+            print(f"\n[INFO] Log saved -> {csv_path}")
+        except OSError as e:
+            print(f"\n[WARN] Failed to save CSV log: {e}")
+        save_chart(df, os.path.join(OUTPUT_DIR, "charts", f"detection_chart_{timestamp}.png"))
         print_summary(df)
         if mode == 1:
             print(f"[INFO] Unique tracked IDs -> {len(unique_ids)}")
@@ -1177,18 +1204,23 @@ def _run_loop(
 
     # Save best-frame crops for each tracked object (Mode 1 only)
     if best_frames:
-        best_dir = os.path.join(BASE_DIR, f"best_frames_{timestamp}")
+        best_dir = os.path.join(OUTPUT_DIR, "best_frames", f"session_{timestamp}")
         os.makedirs(best_dir, exist_ok=True)
+        saved = 0
         for tid, info in best_frames.items():
             fname = f"id{tid}_{info['class'].replace(' ', '_')}_conf{info['conf']:.2f}.jpg"
-            cv2.imwrite(os.path.join(best_dir, fname), info["crop"])
-        print(f"[INFO] Best-frame crops saved -> {best_dir}/ ({len(best_frames)} objects)")
+            if cv2.imwrite(os.path.join(best_dir, fname), info["crop"]):
+                saved += 1
+        print(f"[INFO] Best-frame crops saved -> {best_dir}/ ({saved}/{len(best_frames)} objects)")
 
     # Save low-confidence / borderline detections to a separate CSV for review
     if low_conf_log:
-        lc_path = os.path.join(BASE_DIR, f"low_conf_log_{timestamp}.csv")
-        pd.DataFrame(low_conf_log).to_csv(lc_path, index=False)
-        print(f"[INFO] Low-confidence log saved -> {lc_path} ({len(low_conf_log)} borderline detections)")
+        lc_path = os.path.join(OUTPUT_DIR, "logs", f"low_conf_log_{timestamp}.csv")
+        try:
+            pd.DataFrame(low_conf_log).to_csv(lc_path, index=False)
+            print(f"[INFO] Low-confidence log saved -> {lc_path} ({len(low_conf_log)} borderline detections)")
+        except OSError as e:
+            print(f"[WARN] Failed to save low-conf log: {e}")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1336,7 +1368,7 @@ def main():
         fourcc   = cv2.VideoWriter_fourcc(*"mp4v")
         fps_src  = cap.get(cv2.CAP_PROP_FPS) or 25.0
         w, h     = int(cap.get(3)), int(cap.get(4))
-        out_path = os.path.join(BASE_DIR, f"output_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4")
+        out_path = os.path.join(OUTPUT_DIR, "videos", f"output_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4")
         writer   = ThreadedVideoWriter(out_path, fourcc, fps_src, (w, h))
         print(f"[INFO] Output video -> {out_path}")
 

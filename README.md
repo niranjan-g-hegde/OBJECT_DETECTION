@@ -247,15 +247,18 @@ curl http://localhost:8000/classes
 
 ## Output artifacts
 
-| Output | Description |
-|---|---|
-| `output_<timestamp>.mp4` | Saved annotated video |
-| `detection_log_<timestamp>.csv` | Detection log with IDs, speed, zone fields |
-| `detection_chart_<timestamp>.png` | Detection summary chart |
-| `snapshots/*.jpg` | Auto-saved evidence frames for selected classes |
-| `best_frames_<timestamp>/*.jpg` | Highest-confidence crop per track ID |
-| `low_conf_log_<timestamp>.csv` | Borderline/low-confidence detections |
-| `eval_results_<timestamp>.csv` | mAP, precision, recall metrics |
+All outputs are organized under the `output/` directory:
+
+```
+output/
+├── videos/          output_<ts>.mp4          annotated video
+├── logs/            detection_log_<ts>.csv   detection log with IDs, speed, zone
+│                    low_conf_log_<ts>.csv    borderline/low-confidence detections
+├── charts/          detection_chart_<ts>.png summary chart
+├── snapshots/       <class>_id<N>_<ts>.jpg   auto-saved evidence frames
+├── best_frames/     session_<ts>/*.jpg       highest-confidence crop per track ID
+└── eval/            eval_results_<ts>.csv    mAP, precision, recall metrics
+```
 
 ## REST API (FastAPI)
 
@@ -332,3 +335,28 @@ C:\Users\niran\.local\bin\python3.12.exe -m streamlit run app_streamlit.py
 ```powershell
 C:\Users\niran\.local\bin\python3.12.exe -m pytest tests/ -v
 ```
+
+## Security
+
+| Layer | Detail |
+|---|---|
+| **API authentication** | Set `API_TOKEN` env var → all `/detect` and `/classes` calls require `Authorization: Bearer <token>` header. Leave empty for dev mode (no auth). |
+| **File size limit** | Uploads larger than `MAX_FILE_MB` (default 50 MB) are rejected with HTTP 413. |
+| **CORS** | Controlled via `CORS_ORIGINS` env var (default `*`). In production, restrict to your dashboard domain. |
+| **Docker** | Runs as non-root `appuser`. Resource limits (4 GB RAM, 2 CPUs) in `docker-compose.yml`. |
+| **Audit logging** | Every API request is logged with client IP, filename, timing, and detection count. |
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `cv2.error: The function is not implemented` (GUI crash) | Ultralytics installed headless OpenCV. Fix: `pip install opencv-python --force-reinstall` |
+| `ModuleNotFoundError: onnxruntime` when using `.onnx` model | Install: `pip install onnxruntime` |
+| Webcam shows black/frozen | Try `--source 1` (second camera) or check camera permissions |
+| Low FPS on CPU | Use a smaller model (`yolov8n`), reduce `--imgsz 416`, or limit `--classes` |
+| `CUDA out of memory` | Reduce `--imgsz` or switch to a smaller model |
+| Docker build fails on Windows | Ensure Docker Desktop uses Linux containers, not Windows containers |
+| API returns 401 Unauthorized | Set `API_TOKEN` env var and send `Authorization: Bearer <token>` header |
+| Dropped frames warning | Increase `--io-queue` (default 8) or use a faster disk |
+| Zone intrusion not working | Provide at least 3 zone points: `--zone-points "0.2,0.3 0.8,0.3 0.8,0.9 0.2,0.9"` |
+| Speed shows px/s instead of km/h | Set `--ppm <pixels_per_meter>` to enable real-world speed calibration |

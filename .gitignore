@@ -20,7 +20,8 @@ archive/
 # Datasets (training images too large for git)
 datasets/
 
-# Generated outputs
+# Generated outputs (now organized under output/)
+output/
 snapshot_*.jpg
 output_*.mp4
 detection_log_*.csv

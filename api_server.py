@@ -2,20 +2,22 @@
 FastAPI REST API for YOLOv8 Object Detection.
 
 Provides HTTP endpoints for running inference on uploaded images.
-Includes file-size validation, CORS, request logging, and audit trails.
+Includes bearer-token authentication, file-size validation, CORS,
+request logging, and audit trails.
 
 Usage:
     uvicorn api_server:app --host 0.0.0.0 --port 8000
 
 Endpoints:
-    POST /detect   — Upload an image, receive JSON detections
-    GET  /health   — Health check
-    GET  /classes  — List available COCO class names
+    POST /detect   — Upload an image, receive JSON detections (auth required)
+    GET  /health   — Health check (public)
+    GET  /classes  — List available COCO class names (auth required)
 
 Environment variables:
     YOLO_MODEL     — Model file (default: yolov8n.pt)
     YOLO_CONF      — Confidence threshold (default: 0.45)
     MAX_FILE_MB    — Max upload size in MB (default: 50)
+    API_TOKEN      — Bearer token for authentication (required in production)
 """
 
 import logging
@@ -24,9 +26,10 @@ import time
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, File, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from YOLO_object_detection_using_opencv_and_python_in_real_time import load_model
 
@@ -47,6 +50,20 @@ MODEL_NAME   = os.getenv("YOLO_MODEL", "yolov8n.pt")
 CONFIDENCE   = float(os.getenv("YOLO_CONF", "0.45"))
 MAX_FILE_MB  = int(os.getenv("MAX_FILE_MB", "50"))
 MAX_FILE_SIZE = MAX_FILE_MB * 1024 * 1024  # bytes
+API_TOKEN    = os.getenv("API_TOKEN", "")  # empty = auth disabled (dev mode)
+
+# ---------------------------------------------------------------------------
+# Authentication — bearer token via Authorization header
+# ---------------------------------------------------------------------------
+security = HTTPBearer(auto_error=False)
+
+
+def verify_token(creds: HTTPAuthorizationCredentials = Depends(security)):
+    """Reject requests when API_TOKEN is set and the bearer token doesn't match."""
+    if not API_TOKEN:
+        return  # auth disabled in dev mode
+    if creds is None or creds.credentials != API_TOKEN:
+        raise HTTPException(status_code=401, detail="Invalid or missing API token")
 
 # ---------------------------------------------------------------------------
 # Startup: load the model once when the server starts
@@ -86,13 +103,13 @@ def health():
     return {"status": "ok", "model": MODEL_NAME}
 
 
-@app.get("/classes")
+@app.get("/classes", dependencies=[Depends(verify_token)])
 def list_classes():
     """Return all class names the model can detect."""
     return {"classes": class_names}
 
 
-@app.post("/detect")
+@app.post("/detect", dependencies=[Depends(verify_token)])
 async def detect(
     request: Request,
     file: UploadFile = File(..., description="Image file (JPEG/PNG)"),

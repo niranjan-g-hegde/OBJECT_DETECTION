@@ -25,5 +25,5 @@ python-multipart>=0.0.20
 # Optional: GPU acceleration (install manually for your CUDA version)
 # torch>=2.0.0
 # torchvision>=0.15.0
-# Optional deployment inference
-# onnxruntime>=1.20.0
+# Optional deployment inference (needed for --model *.onnx)
+onnxruntime>=1.20.0

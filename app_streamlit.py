@@ -45,7 +45,19 @@ def process_video(video_path: str, model_name: str, conf: float, imgsz: int, pre
             results = model.predict(frame, conf=conf, verbose=False, classes=class_ids, imgsz=imgsz)[0]
 
         frame, detected = detector.draw_boxes(frame, results, colors, 1 if use_tracking else 2)
-        frame = detector.draw_hud(frame, fps=0.0, inf_ms=0.0, n_objects=len(detected), conf_thresh=conf, mode=1 if use_tracking else 2)
+
+        # Build per-class counts for the HUD
+        class_counts = {}
+        for d in detected:
+            name = d.get("class", "unknown")
+            class_counts[name] = class_counts.get(name, 0) + 1
+
+        frame = detector.draw_hud(
+            frame, fps=0.0, inf_ms=0.0,
+            n_objects=len(detected), conf_thresh=conf,
+            mode=1 if use_tracking else 2,
+            class_counts=class_counts,
+        )
         writer.write(frame)
 
     cap.release()
