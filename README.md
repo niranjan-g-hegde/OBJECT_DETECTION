@@ -20,7 +20,7 @@ It supports:
 - **YAML config file** for all settings
 - **FastAPI REST API** for HTTP-based inference
 - **Docker** deployment with health checks
-- **47 pytest unit tests**
+- **59 pytest unit tests**
 - a simple Streamlit UI for uploaded videos
 
 ## Main capabilities
@@ -47,7 +47,7 @@ It supports:
 | FastAPI server | POST `/detect` endpoint for HTTP inference | Microservice deployment |
 | Docker | Dockerfile + docker-compose for containerized API | Production deployment |
 | Streamlit UI | Upload video and process it through a browser UI | Better demo experience |
-| Pytest suite | 47 tests covering all major functions | Code reliability |
+| Pytest suite | 59 tests covering all major functions | Code reliability |
 
 ## Project modes
 
@@ -60,7 +60,7 @@ It supports:
 - Output video saved only if `--save-video` is passed
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday
+python YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday
 ```
 
 ### Mode 2: Video File Detection
@@ -72,7 +72,7 @@ C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_
 - Saves CSV log + analytics chart on exit
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 2 --source "C:\path\to\video.mp4" --model yolov8m --preset everyday
+python YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 2 --source "C:\path\to\video.mp4" --model yolov8m --preset everyday
 ```
 
 ### Mode comparison
@@ -117,7 +117,7 @@ save analytics chart + session summary
 | `config.yaml` | Default YAML configuration |
 | `Dockerfile` | Container build for API server |
 | `docker-compose.yml` | Docker Compose for one-command deployment |
-| `tests/test_detection.py` | 47 pytest tests |
+| `tests/test_detection.py` | 59 pytest tests |
 | `train_custom_yolov8.py` | Fine-tuning entry point |
 | `prepare_coco_subset.py` | Downloads a COCO subset and prepares YOLO-format data |
 | `datasets/custom_objects/data.yaml` | Training dataset config |
@@ -125,8 +125,8 @@ save analytics chart + session summary
 ## Install
 
 ```powershell
-cd C:\Users\niran\OBJECT_DETECTION
-C:\Users\niran\.local\bin\python3.12.exe -m pip install --break-system-packages -r requirements.txt
+cd OBJECT_DETECTION
+python -m pip install --break-system-packages -r requirements.txt
 ```
 
 ## Run the main project
@@ -134,13 +134,13 @@ C:\Users\niran\.local\bin\python3.12.exe -m pip install --break-system-packages 
 ### Webcam tracking
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday
+python YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday
 ```
 
 ### Video detection
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 2 --source myvideo.mp4 --model yolov8m --preset everyday
+python YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 2 --source myvideo.mp4 --model yolov8m --preset everyday
 ```
 
 ## Useful runtime options
@@ -168,81 +168,87 @@ C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_
 | `--threads` | `--threads 16` | CPU thread count |
 | `--io-queue` | `--io-queue 16` | Threaded capture/writer queue size |
 | `--save-video` | `--save-video` | Save annotated output video |
+| `--output-dir` | `--output-dir results/` | Custom output directory (default: `./output/`) |
 
 ## Example commands
 
 ### Count and track common objects on webcam
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday --threads 16 --io-queue 16
+python YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday --threads 16 --io-queue 16
 ```
 
 ### Webcam with trails + speed + zone intrusion (full demo)
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday --trails --show-speed --ppm 25 --zone-points "0.2,0.3 0.8,0.3 0.8,0.8 0.2,0.8"
+python YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday --trails --show-speed --ppm 25 --zone-points "0.2,0.3 0.8,0.3 0.8,0.8 0.2,0.8"
 ```
 
 ### Webcam with trails + speed (no zone)
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday --trails --show-speed
+python YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday --trails --show-speed
 ```
 
 ### Load settings from config file
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --config config.yaml
+python YOLO_object_detection_using_opencv_and_python_in_real_time.py --config config.yaml
 ```
 
 ### Detect only people and vehicles
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --classes "person,car,bus,truck,motorcycle,bicycle"
+python YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --classes "person,car,bus,truck,motorcycle,bicycle"
 ```
 
 ### Auto-save person snapshots
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --preset traffic --snapshot-classes "person"
+python YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --preset traffic --snapshot-classes "person"
 ```
 
 ### Log low-confidence / borderline detections
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday --log-low-conf --low-conf-thresh 0.2
+python YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday --log-low-conf --low-conf-thresh 0.2
 ```
 
 ### Export to ONNX
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --model yolov8n --imgsz 640 --export-onnx
+python YOLO_object_detection_using_opencv_and_python_in_real_time.py --model yolov8n --imgsz 640 --export-onnx
 ```
 
 ### Evaluate model (mAP, precision, recall)
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --evaluate --eval-data datasets/custom_objects/data.yaml --model yolov8n
+python YOLO_object_detection_using_opencv_and_python_in_real_time.py --evaluate --eval-data datasets/custom_objects/data.yaml --model yolov8n
 ```
 
 ### Run tests (59 tests)
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe -m pytest tests/ -v
+python -m pytest tests/ -v
 ```
 
 ### Start REST API server
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe -m uvicorn api_server:app --host 0.0.0.0 --port 8000
+python -m uvicorn api_server:app --host 0.0.0.0 --port 8000
 ```
 
 ### Test API with curl
 
 ```powershell
-curl -X POST http://localhost:8000/detect -F "file=@photo.jpg"
+# Health check (no auth required)
 curl http://localhost:8000/health
-curl http://localhost:8000/classes
+
+# Detection (auth required if API_TOKEN is set)
+curl -X POST http://localhost:8000/detect -H "Authorization: Bearer YOUR_TOKEN" -F "file=@photo.jpg"
+
+# List classes (auth required if API_TOKEN is set)
+curl http://localhost:8000/classes -H "Authorization: Bearer YOUR_TOKEN"
 ```
 
 ## Output artifacts
@@ -265,13 +271,13 @@ output/
 Start the API server:
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe -m uvicorn api_server:app --host 0.0.0.0 --port 8000
+python -m uvicorn api_server:app --host 0.0.0.0 --port 8000
 ```
 
 Send an image for detection:
 
 ```powershell
-curl -X POST http://localhost:8000/detect -F "file=@photo.jpg"
+curl -X POST http://localhost:8000/detect -H "Authorization: Bearer YOUR_TOKEN" -F "file=@photo.jpg"
 ```
 
 Endpoints:
@@ -294,26 +300,34 @@ Or with Docker Compose:
 docker-compose up --build
 ```
 
-Environment variables: `YOLO_MODEL` (default: yolov8n.pt), `YOLO_CONF` (default: 0.45).
+Environment variables:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `YOLO_MODEL` | `yolov8n.pt` | Model file for API inference |
+| `YOLO_CONF` | `0.45` | Detection confidence threshold |
+| `API_TOKEN` | *(empty = no auth)* | Bearer token for `/detect` and `/classes` endpoints |
+| `MAX_FILE_MB` | `50` | Max upload file size in MB |
+| `CORS_ORIGINS` | `*` | Comma-separated allowed origins |
 
 ## Training support
 
 Prepare a downloadable COCO subset:
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe prepare_coco_subset.py --train-samples 1500 --val-samples 300
+python prepare_coco_subset.py --train-samples 1500 --val-samples 300
 ```
 
 Train a custom model:
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe train_custom_yolov8.py --data datasets/custom_objects/data.yaml --model yolov8s.pt --epochs 30
+python train_custom_yolov8.py --data datasets/custom_objects/data.yaml --model yolov8s.pt --epochs 30
 ```
 
 ## Simple web UI
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe -m streamlit run app_streamlit.py
+python -m streamlit run app_streamlit.py
 ```
 
 ## Interview talking points
@@ -328,12 +342,12 @@ C:\Users\niran\.local\bin\python3.12.exe -m streamlit run app_streamlit.py
 - ONNX export and inference show deployment-ready thinking (1.5–3x faster on CPU).
 - FastAPI + Docker demonstrate production microservice deployment.
 - YAML config file enables reproducible experiments.
-- 47 pytest tests ensure code reliability across changes.
+- 59 pytest tests ensure code reliability across changes.
 
 ## Run tests
 
 ```powershell
-C:\Users\niran\.local\bin\python3.12.exe -m pytest tests/ -v
+python -m pytest tests/ -v
 ```
 
 ## Security

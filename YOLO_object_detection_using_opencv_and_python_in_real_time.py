@@ -72,22 +72,25 @@ import pandas as pd          # Structured table for logging detections
 import torch
 
 # ── Ultralytics YOLOv8 ────────────────────────────────────────────────────────
+import yaml                  # YAML config file parsing (pyyaml)
 from ultralytics import YOLO  # pip install ultralytics
 
 # ── Settings ──────────────────────────────────────────────────────────────────
 BASE_DIR     = os.path.dirname(os.path.abspath(__file__))  # folder of this script
-OUTPUT_DIR   = os.path.join(BASE_DIR, "output")            # all outputs go here
+OUTPUT_DIR   = os.path.join(BASE_DIR, "output")            # default; overridable via --output-dir
 DEFAULT_CONF = 0.5     # only show detections with confidence > 50%
 FPS_WINDOW   = 30      # smooth FPS over last 30 frames
 MAX_BEST_FRAMES = 500  # cap stored best-frame crops to prevent RAM exhaustion
 
-# Ensure the output directory tree exists at import time
-os.makedirs(os.path.join(OUTPUT_DIR, "videos"), exist_ok=True)
-os.makedirs(os.path.join(OUTPUT_DIR, "logs"), exist_ok=True)
-os.makedirs(os.path.join(OUTPUT_DIR, "charts"), exist_ok=True)
-os.makedirs(os.path.join(OUTPUT_DIR, "snapshots"), exist_ok=True)
-os.makedirs(os.path.join(OUTPUT_DIR, "best_frames"), exist_ok=True)
-os.makedirs(os.path.join(OUTPUT_DIR, "eval"), exist_ok=True)
+
+def _ensure_output_dirs(output_dir: str) -> None:
+    """Create the output directory tree (videos, logs, charts, snapshots, etc.)."""
+    for sub in ("videos", "logs", "charts", "snapshots", "best_frames", "eval"):
+        os.makedirs(os.path.join(output_dir, sub), exist_ok=True)
+
+
+# Create default output dirs at import time (overridden later if --output-dir used)
+_ensure_output_dirs(OUTPUT_DIR)
 
 # Built-in class groups so you can focus detection on relevant objects instead of
 # scanning all 80 COCO classes every time. Fewer target classes often means a
@@ -1019,7 +1022,7 @@ def _run_loop(
                         dt = max(ts_to_seconds(ts) - prev["timestamp_s"], 1e-6)
                         dx = item["center_x"] - prev["center_x"]
                         dy = item["center_y"] - prev["center_y"]
-                        speed_px_s = float((dx * dx + dy * dy) ** 0.5 / dt)
+                        speed_px_s = min(float((dx * dx + dy * dy) ** 0.5 / dt), 1e6)
 
                         prev_side = prev["center_y"] < line_y_position
                         curr_side = item["center_y"] < line_y_position
@@ -1243,7 +1246,6 @@ def load_config(config_path: str) -> dict:
         trail_length: 50
         preset: everyday
     """
-    import yaml
     with open(config_path, "r") as f:
         raw = yaml.safe_load(f) or {}
     # Normalize keys: YAML uses underscores, argparse uses hyphens
@@ -1300,6 +1302,7 @@ def main():
     parser.add_argument("--io-queue", type=int, default=8, help="Frame queue size for threaded I/O")
     parser.add_argument("--gpu", action="store_true", help="Use GPU if available")
     parser.add_argument("--save-video", action="store_true", help="Save output as mp4")
+    parser.add_argument("--output-dir", default="", help="Custom output directory (default: ./output/)")
     parser.add_argument("--config", default="", help="Path to YAML config file (CLI flags override config values)")
     args = parser.parse_args()
 
@@ -1310,6 +1313,13 @@ def main():
         parser.set_defaults(**cfg)
         args = parser.parse_args()
         print(f"[INFO] Loaded config from {args.config}")
+
+    # Override output directory if --output-dir is specified
+    global OUTPUT_DIR
+    if args.output_dir:
+        OUTPUT_DIR = os.path.abspath(args.output_dir)
+        _ensure_output_dirs(OUTPUT_DIR)
+        print(f"[INFO] Output directory: {OUTPUT_DIR}")
 
     if args.export_onnx:
         export_onnx_model(args.model, args.imgsz, args.gpu)
@@ -1343,7 +1353,10 @@ def main():
         print("[WARN] These snapshot classes are not in COCO and will be ignored:")
         print("       " + ", ".join(snapshot_unresolved))
 
-    source = int(args.source) if args.source.isdigit() else args.source
+    try:
+        source = int(args.source)
+    except ValueError:
+        source = args.source
     cap    = ThreadedVideoCapture(source, queue_size=max(2, args.io_queue)).start()
     if not cap.isOpened():
         print(f"[ERROR] Cannot open source: {args.source}")
@@ -1367,6 +1380,8 @@ def main():
     if args.save_video or args.mode == 2:
         fourcc   = cv2.VideoWriter_fourcc(*"mp4v")
         fps_src  = cap.get(cv2.CAP_PROP_FPS) or 25.0
+        if not cap.get(cv2.CAP_PROP_FPS):
+            print("[WARN] Could not read video FPS — defaulting to 25.0")
         w, h     = int(cap.get(3)), int(cap.get(4))
         out_path = os.path.join(OUTPUT_DIR, "videos", f"output_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4")
         writer   = ThreadedVideoWriter(out_path, fourcc, fps_src, (w, h))

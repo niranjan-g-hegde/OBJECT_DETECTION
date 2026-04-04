@@ -23,4 +23,5 @@ threads: 0                 # CPU threads (0 = auto)
 io_queue: 8                # Frame queue size
 gpu: false                 # Use GPU if available
 save_video: false          # Save output video
+output_dir: ""             # Custom output directory (default: ./output/)
 snapshot_classes: ""       # Auto-snapshot classes, e.g. "person,car"

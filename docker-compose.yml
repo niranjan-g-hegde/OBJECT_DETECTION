@@ -10,14 +10,9 @@ services:
       - YOLO_MODEL=yolov8n.pt
       - YOLO_CONF=0.45
       - API_TOKEN=${API_TOKEN:-}          # set in .env for production
-    deploy:
-      resources:
-        limits:
-          memory: 4G
-          cpus: "2.0"
-        reservations:
-          memory: 1G
-          cpus: "0.5"
+    mem_limit: 4g
+    cpus: 2.0
+    mem_reservation: 1g
     logging:
       driver: json-file
       options:
