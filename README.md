@@ -5,12 +5,22 @@ This project is a production-style YOLOv8 demo built for interview discussion an
 It supports:
 - live webcam detection with **ByteTrack-based object tracking**
 - video-file detection mode
-- **unique object counting**
+- **unique object counting** with live per-class HUD
 - **line crossing / ROI counting**
-- **track ID logging** in CSV
+- **polygon zone intrusion detection**
+- **motion trails** with fading polylines
+- **speed estimation** (px/s or calibrated km/h)
+- **best-frame capture** per tracked object
+- **low-confidence / false-positive logging**
+- **track ID logging** in CSV with zone and speed fields
 - optional **auto snapshots** for selected classes
 - analytics charts and session summaries
-- ONNX export
+- **evaluation metrics** (mAP, precision, recall)
+- **ONNX export and inference** (onnxruntime backend)
+- **YAML config file** for all settings
+- **FastAPI REST API** for HTTP-based inference
+- **Docker** deployment with health checks
+- **47 pytest unit tests**
 - a simple Streamlit UI for uploaded videos
 
 ## Main capabilities
@@ -20,13 +30,24 @@ It supports:
 | YOLOv8 detection | Detects common COCO objects in real time | Core CV pipeline |
 | ByteTrack tracking | Assigns persistent IDs across frames | Makes analytics possible |
 | Unique ID counting | Counts how many different tracked objects appeared | Useful for people/vehicle counting |
+| Per-class HUD | Shows live class-wise counts on frame | At-a-glance awareness |
 | ROI line crossing | Counts tracked objects that cross a virtual line | Common traffic/security use case |
-| CSV logging | Saves frame, class, confidence, center, track ID, line-cross flag, speed | Real analytics output |
+| Zone intrusion | Counts objects inside a polygon region | Area-based monitoring |
+| Motion trails | Draws fading polyline per track ID | Visual motion history |
+| Speed estimation | px/s default, km/h with `--ppm` calibration | Real-world speed measurement |
+| Best frame capture | Saves highest-confidence crop per track ID | Evidence / analytics |
+| Low-conf logging | Logs borderline detections to separate CSV | False-positive analysis |
+| CSV logging | Saves frame, class, confidence, center, track ID, line-cross, speed, zone | Real analytics output |
 | Snapshot automation | Saves images when specific classes are detected | Useful for alerts/evidence |
 | Class presets / filters | Focus on selected classes only | Cleaner demos and better speed |
 | Thread tuning | Uses CPU resources more effectively | Better practical performance |
-| ONNX export | Exports model for deployment workflows | Shows MLOps/deployment awareness |
+| Eval metrics | Computes mAP@0.5, mAP@0.5:0.95, precision, recall | Model benchmarking |
+| ONNX export & inference | Export to ONNX; load `.onnx` directly for faster CPU inference | Deployment readiness |
+| Config file | YAML config for all settings; CLI overrides | Reproducible experiments |
+| FastAPI server | POST `/detect` endpoint for HTTP inference | Microservice deployment |
+| Docker | Dockerfile + docker-compose for containerized API | Production deployment |
 | Streamlit UI | Upload video and process it through a browser UI | Better demo experience |
+| Pytest suite | 47 tests covering all major functions | Code reliability |
 
 ## Project modes
 
@@ -67,10 +88,15 @@ save analytics chart + session summary
 | File | Purpose |
 |---|---|
 | `YOLO_object_detection_using_opencv_and_python_in_real_time.py` | Main runtime script |
+| `api_server.py` | FastAPI REST API server |
+| `app_streamlit.py` | Simple web UI |
+| `config.yaml` | Default YAML configuration |
+| `Dockerfile` | Container build for API server |
+| `docker-compose.yml` | Docker Compose for one-command deployment |
+| `tests/test_detection.py` | 47 pytest tests |
 | `train_custom_yolov8.py` | Fine-tuning entry point |
 | `prepare_coco_subset.py` | Downloads a COCO subset and prepares YOLO-format data |
-| `app_streamlit.py` | Simple web UI |
-| `datasets\custom_objects\data.yaml` | Training dataset config |
+| `datasets/custom_objects/data.yaml` | Training dataset config |
 
 ## Install
 
@@ -98,17 +124,26 @@ C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_
 | Flag | Example | Purpose |
 |---|---|---|
 | `--mode` | `--mode 1` | `1` = webcam tracking, `2` = video file |
-| `--model` | `--model yolov8m` | Choose model size or custom checkpoint |
+| `--model` | `--model yolov8m` | Choose model size, custom checkpoint, or `.onnx` file |
+| `--conf` | `--conf 0.4` | Detection confidence threshold |
 | `--imgsz` | `--imgsz 512` | Lower/higher inference image size |
 | `--preset` | `--preset everyday` | Focus on common classes |
 | `--classes` | `--classes "person,cell phone,bottle"` | Detect only selected classes |
 | `--line-y` | `--line-y 0.6` | ROI line position as fraction of frame height |
+| `--zone-points` | `--zone-points "0.1,0.1 0.9,0.1 0.9,0.9 0.1,0.9"` | Polygon zone for intrusion detection |
+| `--trails` | `--trails` | Draw motion trails behind tracked objects |
+| `--trail-length` | `--trail-length 60` | Trail history length (positions) |
+| `--show-speed` | `--show-speed` | Overlay estimated speed |
+| `--ppm` | `--ppm 25` | Pixels per meter (converts speed to km/h) |
 | `--snapshot-classes` | `--snapshot-classes "person,car"` | Auto-save snapshots for selected classes |
-| `--show-speed` | `--show-speed` | Overlay estimated speed in px/s |
+| `--log-low-conf` | `--log-low-conf` | Log borderline detections to separate CSV |
+| `--low-conf-thresh` | `--low-conf-thresh 0.2` | Low-confidence logging threshold |
+| `--evaluate` | `--evaluate --eval-data data.yaml` | Run model evaluation (mAP) and exit |
+| `--export-onnx` | `--export-onnx` | Export selected model to ONNX and exit |
+| `--config` | `--config config.yaml` | Load settings from YAML config file |
 | `--threads` | `--threads 16` | CPU thread count |
 | `--io-queue` | `--io-queue 16` | Threaded capture/writer queue size |
 | `--save-video` | `--save-video` | Save annotated output video |
-| `--export-onnx` | `--export-onnx` | Export selected model to ONNX and exit |
 
 ## Example commands
 
@@ -141,9 +176,48 @@ C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_
 | Output | Description |
 |---|---|
 | `output_<timestamp>.mp4` | Saved annotated video |
-| `detection_log_<timestamp>.csv` | Detection log with IDs and analytics fields |
+| `detection_log_<timestamp>.csv` | Detection log with IDs, speed, zone fields |
 | `detection_chart_<timestamp>.png` | Detection summary chart |
-| `snapshots\*.jpg` | Auto-saved evidence frames for selected classes |
+| `snapshots/*.jpg` | Auto-saved evidence frames for selected classes |
+| `best_frames_<timestamp>/*.jpg` | Highest-confidence crop per track ID |
+| `low_conf_log_<timestamp>.csv` | Borderline/low-confidence detections |
+| `eval_results_<timestamp>.csv` | mAP, precision, recall metrics |
+
+## REST API (FastAPI)
+
+Start the API server:
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe -m uvicorn api_server:app --host 0.0.0.0 --port 8000
+```
+
+Send an image for detection:
+
+```powershell
+curl -X POST http://localhost:8000/detect -F "file=@photo.jpg"
+```
+
+Endpoints:
+- `POST /detect` — Upload image, get JSON detections
+- `GET /health` — Health check
+- `GET /classes` — List COCO class names
+
+## Docker
+
+Build and run:
+
+```powershell
+docker build -t yolov8-api .
+docker run -p 8000:8000 yolov8-api
+```
+
+Or with Docker Compose:
+
+```powershell
+docker-compose up --build
+```
+
+Environment variables: `YOLO_MODEL` (default: yolov8n.pt), `YOLO_CONF` (default: 0.45).
 
 ## Training support
 
@@ -169,6 +243,18 @@ C:\Users\niran\.local\bin\python3.12.exe -m streamlit run app_streamlit.py
 
 - YOLOv8 is used for one-pass real-time object detection.
 - ByteTrack adds persistent object identity across frames.
-- Counting and line crossing convert raw detection into business logic.
+- Counting, line crossing, and zone intrusion convert raw detection into business logic.
+- Speed estimation demonstrates real-world measurement calibration (pixels-per-meter).
+- Motion trails provide visual context for object movement patterns.
+- Best-frame capture and low-confidence logging support forensic analysis.
 - CSV logs, charts, and snapshots make the system analytics-friendly.
-- ONNX export shows deployment awareness beyond just model inference.
+- ONNX export and inference show deployment-ready thinking (1.5–3x faster on CPU).
+- FastAPI + Docker demonstrate production microservice deployment.
+- YAML config file enables reproducible experiments.
+- 47 pytest tests ensure code reliability across changes.
+
+## Run tests
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe -m pytest tests/ -v
+```

@@ -4,7 +4,7 @@
 
 mode: 1                    # 1 = Webcam + Tracking, 2 = Video file
 source: "0"                # Webcam index or video path
-model: yolov8n             # Model: yolov8n, yolov8s, yolov8m, yolov8l, yolov8x
+model: yolov8n             # Model: yolov8n, yolov8s, yolov8m, yolov8l, yolov8x, or .onnx
 conf: 0.5                  # Confidence threshold (0.0 - 1.0)
 imgsz: 640                 # Inference image size
 preset: ""                 # Class preset: everyday, traffic, desk, or ""
@@ -13,8 +13,12 @@ line_y: 0.6                # ROI line position (fraction of frame height)
 trails: false              # Draw motion trails
 trail_length: 40           # Trail history length (positions)
 show_speed: false          # Show speed overlay
+ppm: 0                     # Pixels per meter (0 = show px/s, >0 = convert to km/h)
+zone_points: ""            # Polygon zone: "x1,y1 x2,y2 x3,y3 ..." (fractional or pixel)
 log_low_conf: false        # Log borderline detections
 low_conf_thresh: 0.15      # Low-confidence logging threshold
+evaluate: false            # Run model evaluation and exit
+eval_data: ""              # Path to data.yaml for evaluation
 threads: 0                 # CPU threads (0 = auto)
 io_queue: 8                # Frame queue size
 gpu: false                 # Use GPU if available

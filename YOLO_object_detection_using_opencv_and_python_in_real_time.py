@@ -326,6 +326,56 @@ def export_onnx_model(model_name: str, imgsz: int, use_gpu: bool):
     print(f"[INFO] ONNX export complete -> {onnx_path}")
 
 
+def evaluate_model(model_name: str, data_yaml: str, imgsz: int, use_gpu: bool):
+    """
+    Run model validation to compute standard object detection metrics.
+
+    Metrics computed by Ultralytics val():
+      - mAP@0.5        : mean Average Precision at IoU=0.5
+      - mAP@0.5:0.95   : mAP averaged across IoU thresholds 0.5 to 0.95
+      - Precision       : of all predicted boxes, how many were correct?
+      - Recall          : of all ground-truth objects, how many were found?
+
+    Requires a COCO-format dataset with a data.yaml file.
+    Results are saved to a CSV for later reference.
+
+    Usage: python script.py --evaluate --eval-data datasets/custom_objects/data.yaml
+    """
+    model_path = normalize_model_name(model_name)
+    model = YOLO(model_path)
+    device = "cuda" if use_gpu and torch.cuda.is_available() else "cpu"
+
+    print(f"[INFO] Evaluating {model_path} on {data_yaml} | device={device} | imgsz={imgsz}")
+    results = model.val(data=data_yaml, imgsz=imgsz, device=device, verbose=True)
+
+    # Extract key metrics from the results object
+    metrics = {
+        "model": model_path,
+        "dataset": data_yaml,
+        "mAP50": float(results.box.map50),
+        "mAP50_95": float(results.box.map),
+        "precision": float(results.box.mp),
+        "recall": float(results.box.mr),
+    }
+
+    print("\n" + "=" * 50)
+    print("  EVALUATION RESULTS")
+    print("=" * 50)
+    print(f"  Model       : {metrics['model']}")
+    print(f"  Dataset     : {metrics['dataset']}")
+    print(f"  mAP@0.5     : {metrics['mAP50']:.4f}")
+    print(f"  mAP@0.5:0.95: {metrics['mAP50_95']:.4f}")
+    print(f"  Precision   : {metrics['precision']:.4f}")
+    print(f"  Recall      : {metrics['recall']:.4f}")
+    print("=" * 50)
+
+    # Save metrics to CSV
+    csv_path = os.path.join(BASE_DIR, f"eval_results_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv")
+    pd.DataFrame([metrics]).to_csv(csv_path, index=False)
+    print(f"[INFO] Evaluation results saved -> {csv_path}")
+    return metrics
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # SECTION 3: THEORY BLOCK
 # ══════════════════════════════════════════════════════════════════════════════
@@ -415,7 +465,7 @@ def export_onnx_model(model_name: str, imgsz: int, use_gpu: bool):
 #   one display color per class for box drawing.
 def load_model(model_name: str = "yolov8n.pt", use_gpu: bool = False):
     """
-    Load a pretrained YOLOv8 model.
+    Load a pretrained YOLOv8 model (PyTorch .pt or ONNX .onnx).
 
     Model size options (speed vs accuracy trade-off):
       yolov8n  — nano    fastest  ~3ms/frame   mAP 37.3   <- good for webcam
@@ -423,6 +473,11 @@ def load_model(model_name: str = "yolov8n.pt", use_gpu: bool = False):
       yolov8m  — medium          ~12ms/frame  mAP 50.2
       yolov8l  — large           ~20ms/frame  mAP 52.9
       yolov8x  — xlarge slowest  ~40ms/frame  mAP 53.9   <- most accurate
+
+    ONNX models:
+      Export first with --export-onnx, then pass model.onnx as --model.
+      ONNX uses onnxruntime for inference — no PyTorch needed at deploy time.
+      Typically 1.5-3x faster than PyTorch on CPU.
 
     mAP = mean Average Precision = standard accuracy benchmark for detection.
     Higher mAP = model misses fewer objects and has fewer wrong detections.
@@ -435,21 +490,27 @@ def load_model(model_name: str = "yolov8n.pt", use_gpu: bool = False):
       colors — one unique color per class (for drawing boxes)
     """
     model_name = normalize_model_name(model_name)
+    is_onnx = model_name.endswith(".onnx")
+
     model = YOLO(model_name)
 
-    if use_gpu and not torch.cuda.is_available():
-        print("[WARN] CUDA GPU requested, but this PyTorch build has no CUDA support.")
-        print("[WARN] Falling back to CPU. Install CUDA-enabled PyTorch to use --gpu.")
-        use_gpu = False
+    if is_onnx:
+        # ONNX models don't support .to(device) — device is set at inference time
+        print(f"[INFO] ONNX model loaded: {model_name} (onnxruntime backend)")
+    else:
+        if use_gpu and not torch.cuda.is_available():
+            print("[WARN] CUDA GPU requested, but this PyTorch build has no CUDA support.")
+            print("[WARN] Falling back to CPU. Install CUDA-enabled PyTorch to use --gpu.")
+            use_gpu = False
 
-    device = "cuda" if use_gpu else "cpu"
-    model.to(device)
+        device = "cuda" if use_gpu else "cpu"
+        model.to(device)
+        print(f"[INFO] YOLOv8 loaded: {model_name} | device={device.upper()} | {len(model.names)} classes")
 
     # Assign a fixed, reproducible color to each of the 80 classes
     rng    = np.random.default_rng(seed=42)
     colors = rng.integers(50, 255, size=(len(model.names), 3)).tolist()
 
-    print(f"[INFO] YOLOv8 loaded: {model_name} | device={device.upper()} | {len(model.names)} classes")
     return model, colors
 
 
@@ -574,6 +635,68 @@ def draw_counting_line(frame, y_position: int):
     return frame
 
 
+def parse_zone_points(zone_str: str, frame_w: int, frame_h: int) -> np.ndarray | None:
+    """
+    Parse a zone polygon from CLI string into absolute pixel coordinates.
+
+    Accepts fractional (0.0-1.0) or absolute coordinates as pairs:
+      "0.2,0.3 0.8,0.3 0.8,0.8 0.2,0.8"  -> rectangle in center of frame
+      "100,150 500,150 500,400 100,400"    -> absolute pixels
+
+    Returns np.ndarray of shape (N, 2) suitable for cv2.pointPolygonTest,
+    or None if the string is empty/invalid.
+    """
+    if not zone_str or not zone_str.strip():
+        return None
+
+    points = []
+    for pair in zone_str.strip().split():
+        parts = pair.split(",")
+        if len(parts) != 2:
+            continue
+        x, y = float(parts[0]), float(parts[1])
+        # Treat values <= 1.0 as fractions of frame dimensions
+        if x <= 1.0:
+            x *= frame_w
+        if y <= 1.0:
+            y *= frame_h
+        points.append([int(x), int(y)])
+
+    if len(points) < 3:
+        return None
+    return np.array(points, dtype=np.int32)
+
+
+def draw_zone(frame: np.ndarray, zone_pts: np.ndarray, zone_count: int):
+    """
+    Draw the polygon zone on the frame as a semi-transparent overlay.
+
+    Uses cv2.fillPoly on an overlay + addWeighted for the see-through effect,
+    then draws the polygon outline and the count of objects currently inside.
+    """
+    overlay = frame.copy()
+    cv2.fillPoly(overlay, [zone_pts], (0, 120, 255))
+    cv2.addWeighted(overlay, 0.2, frame, 0.8, 0, frame)
+    cv2.polylines(frame, [zone_pts], isClosed=True, color=(0, 180, 255), thickness=2)
+
+    # Label at top of polygon
+    cx = int(zone_pts[:, 0].mean())
+    cy = int(zone_pts[:, 1].min()) - 10
+    cv2.putText(frame, f"ZONE: {zone_count} inside",
+                (max(5, cx - 60), max(20, cy)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2)
+    return frame
+
+
+def point_in_zone(cx: int, cy: int, zone_pts: np.ndarray) -> bool:
+    """Check if a point (object center) is inside the polygon zone.
+
+    cv2.pointPolygonTest returns:
+      +1 if inside, 0 if on edge, -1 if outside.
+    """
+    return cv2.pointPolygonTest(zone_pts.astype(np.float32), (float(cx), float(cy)), False) >= 0
+
+
 def draw_trails(frame: np.ndarray, track_positions: dict, colors: list, names: dict):
     """
     Draw motion trails for tracked objects.
@@ -692,6 +815,8 @@ def _run_loop(
     trail_length: int = 0,
     log_low_conf: bool = False,
     low_conf_threshold: float = 0.15,
+    zone_points_str: str = "",
+    ppm: float = 0.0,
 ):
     """
     Shared main loop for both modes.
@@ -723,6 +848,9 @@ def _run_loop(
     # low_conf_log: borderline detections (between low_conf_threshold and conf_thresh)
     # that the model is unsure about — useful for reviewing false positives/negatives
     low_conf_log = []
+    # zone_pts is initialized on first frame when we know frame dimensions
+    zone_pts = None
+    zone_initialized = False
 
     try:
         while True:
@@ -736,6 +864,13 @@ def _run_loop(
             frame_num += 1
             if line_y_position is None:
                 line_y_position = int(frame.shape[0] * line_y_ratio)
+
+            # Initialize polygon zone on first frame (needs frame dimensions)
+            if not zone_initialized:
+                zone_pts = parse_zone_points(zone_points_str, frame.shape[1], frame.shape[0])
+                zone_initialized = True
+                if zone_pts is not None:
+                    print(f"[INFO] Zone polygon: {len(zone_pts)} vertices")
 
             # MODE 1: model.track() — detect + assign/maintain Track IDs via ByteTrack
             # persist=True tells the tracker to remember IDs between frames
@@ -857,6 +992,12 @@ def _run_loop(
 
                 item["line_crossed"] = line_crossed
                 item["speed_px_s"] = speed_px_s
+                # Check if this detection is inside the polygon zone
+                in_zone = False
+                if zone_pts is not None:
+                    in_zone = point_in_zone(item["center_x"], item["center_y"], zone_pts)
+                item["zone_inside"] = in_zone
+
                 detection_log.append({
                     "frame": frame_num,
                     "timestamp": ts,
@@ -867,6 +1008,7 @@ def _run_loop(
                     "center_y": item["center_y"],
                     "line_crossed": line_crossed,
                     "speed_px_s": speed_px_s,
+                    "zone_inside": in_zone,
                 })
 
             # FPS is computed over a rolling window so the number is stable instead of
@@ -883,9 +1025,16 @@ def _run_loop(
                 for item in detected:
                     if item["track_id"] is None or item["speed_px_s"] is None:
                         continue
+                    # Convert to real-world units if ppm (pixels-per-meter) is set
+                    if ppm > 0:
+                        speed_mps = item["speed_px_s"] / ppm  # meters/second
+                        speed_kmh = speed_mps * 3.6
+                        speed_text = f"{speed_kmh:.1f}km/h"
+                    else:
+                        speed_text = f"{item['speed_px_s']:.0f}px/s"
                     cv2.putText(
                         frame,
-                        f"{item['speed_px_s']:.0f}px/s",
+                        speed_text,
                         (item["x1"], max(15, item["y1"] - 24)),
                         cv2.FONT_HERSHEY_SIMPLEX,
                         0.45,
@@ -904,6 +1053,11 @@ def _run_loop(
             # Draw motion trails before HUD so trails appear behind the overlay
             if trail_length > 0 and mode == 1:
                 frame = draw_trails(frame, track_positions, colors, model.names)
+
+            # Draw polygon zone and count objects inside
+            if zone_pts is not None:
+                zone_count = sum(1 for d in detected if d.get("zone_inside"))
+                frame = draw_zone(frame, zone_pts, zone_count)
 
             # Build per-class count from this frame's detections for the live HUD
             class_counts = {}
@@ -1034,9 +1188,13 @@ def main():
     parser.add_argument("--line-y", type=float, default=0.6, help="ROI line position as a fraction of frame height")
     parser.add_argument("--snapshot-classes", default="", help="Auto-save snapshots for these classes, e.g. person,car")
     parser.add_argument("--show-speed", action="store_true", help="Overlay estimated speed in pixels/second for tracked IDs")
+    parser.add_argument("--ppm", type=float, default=0.0, help="Pixels per meter for calibrated speed (0 = show px/s)")
+    parser.add_argument("--zone-points", default="", help='Polygon zone vertices as "x1,y1 x2,y2 x3,y3 ..." (fractions 0-1 or pixels)')
     parser.add_argument("--trails", action="store_true", help="Draw motion trails behind tracked objects (Mode 1 only)")
     parser.add_argument("--trail-length", type=int, default=40, help="Number of past positions per trail (default: 40)")
     parser.add_argument("--export-onnx", action="store_true", help="Export the chosen model to ONNX and exit")
+    parser.add_argument("--evaluate", action="store_true", help="Run model validation (mAP, precision, recall) and exit")
+    parser.add_argument("--eval-data", default="", help="Path to data.yaml for evaluation (required with --evaluate)")
     parser.add_argument("--log-low-conf", action="store_true", help="Log borderline/low-confidence detections to separate CSV")
     parser.add_argument("--low-conf-thresh", type=float, default=0.15, help="Threshold for low-confidence logging (default: 0.15)")
     parser.add_argument("--threads", type=int, default=0, help="CPU thread count (0 = auto)")
@@ -1056,6 +1214,13 @@ def main():
 
     if args.export_onnx:
         export_onnx_model(args.model, args.imgsz, args.gpu)
+        return
+
+    if args.evaluate:
+        if not args.eval_data:
+            print("[ERROR] --evaluate requires --eval-data path/to/data.yaml")
+            return
+        evaluate_model(args.model, args.eval_data, args.imgsz, args.gpu)
         return
 
     # Validate mode 2 source
@@ -1123,6 +1288,8 @@ def main():
         trail_length=args.trail_length if args.trails else 0,
         log_low_conf=args.log_low_conf,
         low_conf_threshold=args.low_conf_thresh,
+        zone_points_str=args.zone_points,
+        ppm=args.ppm,
     )
 
 

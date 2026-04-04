@@ -17,6 +17,11 @@ pytest>=7.0
 # Optional demo UI
 streamlit>=1.41.0
 
+# REST API server
+fastapi>=0.115.0
+uvicorn>=0.34.0
+python-multipart>=0.0.20
+
 # Optional: GPU acceleration (install manually for your CUDA version)
 # torch>=2.0.0
 # torchvision>=0.15.0
