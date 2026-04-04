@@ -17,6 +17,9 @@ runs/
 # Archive of old files
 archive/
 
+# Legacy files (old outputs, extra weights, training runs)
+legacy/
+
 # Datasets (training images too large for git)
 datasets/
 
