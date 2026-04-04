@@ -1,7 +1,8 @@
 """
 FastAPI REST API for YOLOv8 Object Detection.
 
-Provides a simple HTTP endpoint for running inference on uploaded images.
+Provides HTTP endpoints for running inference on uploaded images.
+Includes file-size validation, CORS, request logging, and audit trails.
 
 Usage:
     uvicorn api_server:app --host 0.0.0.0 --port 8000
@@ -10,32 +11,69 @@ Endpoints:
     POST /detect   — Upload an image, receive JSON detections
     GET  /health   — Health check
     GET  /classes  — List available COCO class names
+
+Environment variables:
+    YOLO_MODEL     — Model file (default: yolov8n.pt)
+    YOLO_CONF      — Confidence threshold (default: 0.45)
+    MAX_FILE_MB    — Max upload size in MB (default: 50)
 """
 
-import io
+import logging
 import os
 import time
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, File, Query, UploadFile
+from fastapi import FastAPI, File, Query, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from YOLO_object_detection_using_opencv_and_python_in_real_time import load_model
 
 # ---------------------------------------------------------------------------
+# Logging — audit trail for all API requests (important for surveillance)
+# ---------------------------------------------------------------------------
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger("yolov8-api")
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+MODEL_NAME   = os.getenv("YOLO_MODEL", "yolov8n.pt")
+CONFIDENCE   = float(os.getenv("YOLO_CONF", "0.45"))
+MAX_FILE_MB  = int(os.getenv("MAX_FILE_MB", "50"))
+MAX_FILE_SIZE = MAX_FILE_MB * 1024 * 1024  # bytes
+
+# ---------------------------------------------------------------------------
 # Startup: load the model once when the server starts
 # ---------------------------------------------------------------------------
-MODEL_NAME = os.getenv("YOLO_MODEL", "yolov8n.pt")
-CONFIDENCE = float(os.getenv("YOLO_CONF", "0.45"))
+try:
+    model, colors = load_model(MODEL_NAME, use_gpu=False)
+    class_names = model.names  # {0: 'person', 1: 'bicycle', ...}
+    logger.info("Model loaded: %s (%d classes)", MODEL_NAME, len(class_names))
+except Exception as e:
+    logger.error("Failed to load model '%s': %s", MODEL_NAME, e)
+    raise SystemExit(1)
 
-model, colors = load_model(MODEL_NAME, use_gpu=False)
-class_names = model.names  # {0: 'person', 1: 'bicycle', ...}
-
+# ---------------------------------------------------------------------------
+# App setup
+# ---------------------------------------------------------------------------
 app = FastAPI(
     title="YOLOv8 Detection API",
     description="Upload an image and get object detection results.",
     version="1.0.0",
+)
+
+# CORS — allows browser-based clients (dashboards, web UIs) to call the API
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
@@ -56,6 +94,7 @@ def list_classes():
 
 @app.post("/detect")
 async def detect(
+    request: Request,
     file: UploadFile = File(..., description="Image file (JPEG/PNG)"),
     conf: float = Query(CONFIDENCE, ge=0.05, le=1.0, description="Confidence threshold"),
 ):
@@ -65,12 +104,23 @@ async def detect(
     Returns a JSON list of detections with bounding boxes, class names,
     and confidence scores.
     """
-    # Read image bytes and decode with OpenCV
+    client_ip = request.client.host if request.client else "unknown"
+    logger.info("[DETECT] ip=%s file=%s conf=%.2f", client_ip, file.filename, conf)
+
+    # Read image bytes and enforce file size limit
     contents = await file.read()
+    if len(contents) > MAX_FILE_SIZE:
+        logger.warning("[REJECT] ip=%s file too large (%d bytes)", client_ip, len(contents))
+        return JSONResponse(
+            status_code=413,
+            content={"error": f"File too large. Max allowed: {MAX_FILE_MB}MB."},
+        )
+
     nparr = np.frombuffer(contents, np.uint8)
     frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
     if frame is None:
+        logger.warning("[REJECT] ip=%s could not decode image", client_ip)
         return JSONResponse(
             status_code=400,
             content={"error": "Could not decode image. Send a valid JPEG or PNG."},
@@ -92,13 +142,18 @@ async def detect(
             score = float(boxes.conf[i])
             detections.append({
                 "class_id": cls_id,
-                "class_name": class_names[cls_id],
+                "class_name": class_names.get(cls_id, f"class_{cls_id}"),
                 "confidence": round(score, 4),
                 "bbox": {
                     "x1": int(x1), "y1": int(y1),
                     "x2": int(x2), "y2": int(y2),
                 },
             })
+
+    logger.info(
+        "[RESULT] ip=%s %dx%d %d detections in %.0fms",
+        client_ip, w, h, len(detections), inference_ms,
+    )
 
     return {
         "image_size": {"width": w, "height": h},

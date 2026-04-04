@@ -392,6 +392,88 @@ class TestAPIServer:
         assert os.path.exists(api_path)
 
 
+# ── Test: Error Conditions ───────────────────────────────────────────────────
+
+class TestErrorConditions:
+    def test_draw_boxes_empty_results(self, model_and_colors, dummy_frame):
+        """draw_boxes should handle zero detections gracefully."""
+        model, colors = model_and_colors
+        results = model.predict(dummy_frame, conf=0.99, verbose=False)[0]
+        frame, detected = det.draw_boxes(dummy_frame.copy(), results, colors, mode=2)
+        assert detected == []
+        assert frame.shape == dummy_frame.shape
+
+    def test_parse_zone_invalid_format(self):
+        """Malformed zone strings should return None, not crash."""
+        assert det.parse_zone_points("not,valid garbage", 640, 480) is None
+        assert det.parse_zone_points("abc,def xyz,ghi", 640, 480) is None
+
+    def test_parse_zone_degenerate_polygon(self):
+        """A polygon with all identical points should still parse (3+ points)."""
+        pts = det.parse_zone_points("0,0 0,0 0,0", 640, 480)
+        # Should return an array (degenerate but valid parse)
+        assert pts is not None
+        assert len(pts) == 3
+
+    def test_point_in_zone_degenerate(self):
+        """point_in_zone should not crash on degenerate polygon."""
+        zone = np.array([[0, 0], [0, 0], [0, 0]], dtype=np.int32)
+        # Should return a bool, not crash
+        result = det.point_in_zone(100, 100, zone)
+        assert isinstance(result, bool)
+
+    def test_normalize_model_name_edge_cases(self):
+        """Edge cases for model name normalization."""
+        assert det.normalize_model_name("") == ".pt"
+        assert det.normalize_model_name("model.onnx") == "model.onnx"
+        assert det.normalize_model_name("path/to/best.pt") == "path/to/best.pt"
+
+    def test_resolve_unknown_preset(self, model_and_colors):
+        """Invalid preset key should raise KeyError (caught by argparse choices)."""
+        model, _ = model_and_colors
+        with pytest.raises(KeyError):
+            det.resolve_class_ids(model, None, "nonexistent_preset")
+
+    def test_draw_hud_zero_fps(self, dummy_frame):
+        """HUD should not crash with zero FPS or zero objects."""
+        result = det.draw_hud(dummy_frame.copy(), 0.0, 0.0, 0, 0.5, 1)
+        assert result.shape == dummy_frame.shape
+
+    def test_save_chart_single_detection(self, tmp_path):
+        """Chart should work with just one detection."""
+        df = pd.DataFrame([{
+            "class": "person", "confidence": 0.9,
+            "frame": 1, "timestamp": "2025-01-01T00:00:00",
+        }])
+        chart_path = str(tmp_path / "single_chart.png")
+        det.save_chart(df, chart_path)
+        assert os.path.exists(chart_path)
+
+    def test_max_best_frames_constant(self):
+        """Verify the cap constant exists and is a positive integer."""
+        assert hasattr(det, "MAX_BEST_FRAMES")
+        assert det.MAX_BEST_FRAMES > 0
+        assert isinstance(det.MAX_BEST_FRAMES, int)
+
+
+# ── Test: Dockerfile and Docker Ignore ───────────────────────────────────────
+
+class TestDockerFiles:
+    def test_dockerfile_exists(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Dockerfile")
+        assert os.path.exists(path)
+
+    def test_dockerignore_exists(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".dockerignore")
+        assert os.path.exists(path)
+
+    def test_dockerfile_has_non_root_user(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Dockerfile")
+        content = open(path).read()
+        assert "USER" in content
+        assert "appuser" in content
+
+
 # ── Run directly ──────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":

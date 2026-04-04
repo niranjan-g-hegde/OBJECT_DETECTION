@@ -1,0 +1,31 @@
+# Files excluded from Docker build context to keep images lean and fast.
+.git
+.gitignore
+.vscode/
+.idea/
+.pytest_cache/
+__pycache__/
+
+# Large data / training artifacts
+datasets/
+runs/
+archive/
+
+# Model weights (downloaded at build time or mounted at runtime)
+*.pt
+
+# Output artifacts from previous runs
+detection_log_*.csv
+detection_chart_*.png
+low_conf_log_*.csv
+eval_results_*.csv
+output_*.mp4
+snapshots/
+best_frames_*/
+
+# Documentation / non-runtime files
+README.md
+*.pdf
+
+# Tests (not needed in production image)
+tests/

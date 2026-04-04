@@ -78,6 +78,7 @@ from ultralytics import YOLO  # pip install ultralytics
 BASE_DIR     = os.path.dirname(os.path.abspath(__file__))  # folder of this script
 DEFAULT_CONF = 0.5     # only show detections with confidence > 50%
 FPS_WINDOW   = 30      # smooth FPS over last 30 frames
+MAX_BEST_FRAMES = 500  # cap stored best-frame crops to prevent RAM exhaustion
 
 # Built-in class groups so you can focus detection on relevant objects instead of
 # scanning all 80 COCO classes every time. Fewer target classes often means a
@@ -585,7 +586,7 @@ def draw_boxes(frame: np.ndarray, results, colors: list, mode: int):
         x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
         conf     = float(box.conf[0])
         class_id = int(box.cls[0])
-        label    = results.names[class_id]
+        label    = results.names.get(class_id, f"class_{class_id}")
         color    = colors[class_id % len(colors)]
         track_id = int(box.id[0]) if mode == 1 and box.id is not None else None
         center_x = int((x1 + x2) / 2)
@@ -701,7 +702,10 @@ def parse_zone_points(zone_str: str, frame_w: int, frame_h: int) -> np.ndarray |
         parts = pair.split(",")
         if len(parts) != 2:
             continue
-        x, y = float(parts[0]), float(parts[1])
+        try:
+            x, y = float(parts[0]), float(parts[1])
+        except ValueError:
+            continue  # skip malformed coordinate pairs
         # Treat values <= 1.0 as fractions of frame dimensions
         if x <= 1.0:
             x *= frame_w
@@ -973,7 +977,7 @@ def _run_loop(
                             low_conf_log.append({
                                 "frame": frame_num,
                                 "timestamp": datetime.now().isoformat(),
-                                "class": low_results.names[cid],
+                                "class": low_results.names.get(cid, f"class_{cid}"),
                                 "confidence": c,
                                 "x1": x1, "y1": y1, "x2": x2, "y2": y2,
                             })
@@ -1014,10 +1018,14 @@ def _run_loop(
                             (item["center_x"], item["center_y"], item["class_id"])
                         )
 
-                    # Keep the highest-confidence crop for each tracked object
+                    # Keep the highest-confidence crop per tracked object (capped)
                     if mode == 1:
                         prev_best = best_frames.get(track_id)
-                        if prev_best is None or item["confidence"] > prev_best["conf"]:
+                        should_store = (
+                            prev_best is not None  # already tracking this ID
+                            or len(best_frames) < MAX_BEST_FRAMES  # still have room
+                        )
+                        if should_store and (prev_best is None or item["confidence"] > prev_best["conf"]):
                             x1c = max(0, item["x1"])
                             y1c = max(0, item["y1"])
                             x2c = min(frame.shape[1], item["x2"])

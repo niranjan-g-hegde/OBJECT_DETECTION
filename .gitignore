@@ -3,6 +3,10 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# IDE settings (personal to each developer)
+.vscode/
+.idea/
+
 # Large model weights -- do not commit to git
 *.weights
 *.pt
@@ -23,6 +27,7 @@ detection_log_*.csv
 detection_chart_*.png
 chart_*.png
 low_conf_log_*.csv
+eval_results_*.csv
 best_frames_*/
 snapshots/
 
