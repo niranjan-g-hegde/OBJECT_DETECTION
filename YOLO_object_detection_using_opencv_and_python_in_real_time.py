@@ -138,7 +138,7 @@ def normalize_model_name(model_name: str) -> str:
 #   Dockerfile          — Container build for the API server
 #   docker-compose.yml  — One-command deployment
 #   config.yaml         — Default YAML config for all flags
-#   tests/              — 47 pytest unit tests
+#   tests/              — 59 pytest unit tests
 
 # ══════════════════════════════════════════════════════════════════════════════
 # SECTION 1: PERFORMANCE HELPERS
@@ -1379,9 +1379,11 @@ def main():
     writer = None
     if args.save_video or args.mode == 2:
         fourcc   = cv2.VideoWriter_fourcc(*"mp4v")
-        fps_src  = cap.get(cv2.CAP_PROP_FPS) or 25.0
-        if not cap.get(cv2.CAP_PROP_FPS):
+        fps_raw  = cap.get(cv2.CAP_PROP_FPS)
+        if not fps_raw:
+            fps_raw = 25.0
             print("[WARN] Could not read video FPS — defaulting to 25.0")
+        fps_src  = fps_raw
         w, h     = int(cap.get(3)), int(cap.get(4))
         out_path = os.path.join(OUTPUT_DIR, "videos", f"output_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4")
         writer   = ThreadedVideoWriter(out_path, fourcc, fps_src, (w, h))
