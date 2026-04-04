@@ -1,208 +1,174 @@
-# Real-Time Object Detection — YOLOv3 + YOLOv8
+# Real-Time Object Detection and Tracking with YOLOv8
 
-A production-style real-time object detection pipeline supporting both **YOLOv3** (OpenCV DNN) and **YOLOv8** (Ultralytics), with live analytics powered by NumPy, Pandas, and Matplotlib.
+This project is a production-style YOLOv8 demo built for interview discussion and practical CV experimentation.
 
----
+It supports:
+- live webcam detection with **ByteTrack-based object tracking**
+- video-file detection mode
+- **unique object counting**
+- **line crossing / ROI counting**
+- **track ID logging** in CSV
+- optional **auto snapshots** for selected classes
+- analytics charts and session summaries
+- ONNX export
+- a simple Streamlit UI for uploaded videos
 
-## Features
+## Main capabilities
 
-| Capability | Tech Used | JD Skill |
+| Feature | What it does | Why it matters |
 |---|---|---|
-| Real-time object detection | YOLOv3 / YOLOv8 | YOLO models |
-| Inference pipeline (blob -> forward -> NMS) | OpenCV DNN | OpenCV, CNN architectures |
-| YOLOv8 (nano to xlarge variants) | Ultralytics | YOLO training & fine-tuning |
-| GPU / CPU backend selection | OpenCV CUDA / PyTorch | Model optimization |
-| Detection logging to CSV | Pandas | NumPy, Pandas |
-| Analytics charts on exit | Matplotlib | Matplotlib |
-| FPS + inference-time HUD | NumPy rolling mean | Inference pipeline |
-| Configurable confidence threshold (live) | Keyboard +/- | YOLO evaluation |
-| Snapshot save, video file input | OpenCV | Image/video processing |
-| Non-Maximum Suppression (NMS) | OpenCV DNN | Object detection theory |
-| Modular, testable code structure | Python | Python proficiency |
+| YOLOv8 detection | Detects common COCO objects in real time | Core CV pipeline |
+| ByteTrack tracking | Assigns persistent IDs across frames | Makes analytics possible |
+| Unique ID counting | Counts how many different tracked objects appeared | Useful for people/vehicle counting |
+| ROI line crossing | Counts tracked objects that cross a virtual line | Common traffic/security use case |
+| CSV logging | Saves frame, class, confidence, center, track ID, line-cross flag, speed | Real analytics output |
+| Snapshot automation | Saves images when specific classes are detected | Useful for alerts/evidence |
+| Class presets / filters | Focus on selected classes only | Cleaner demos and better speed |
+| Thread tuning | Uses CPU resources more effectively | Better practical performance |
+| ONNX export | Exports model for deployment workflows | Shows MLOps/deployment awareness |
+| Streamlit UI | Upload video and process it through a browser UI | Better demo experience |
 
----
+## Project modes
 
-## Sample Output
+### Mode 1: Webcam + Tracking
 
-```
-[INFO] YOLOv3 loaded -- 80 classes
-[INFO] Running YOLOV3 detection. Press Q or ESC to quit.
-[INFO] Snapshot saved -> snapshot_20260401_173512.jpg
-[INFO] Chart saved -> detection_chart_final.png
+- opens the webcam
+- runs `model.track(..., persist=True)`
+- gives each object a stable `track_id`
+- counts unique tracked IDs
+- counts line crossings
 
-==================================================
-  SESSION SUMMARY
-==================================================
-  Total detections : 342
-  Unique classes   : 7
-  Mean confidence  : 0.731
-  Max confidence   : 0.967
+### Mode 2: Video File Detection
 
-  Top detected objects:
-person    198
-chair      61
-laptop     34
-cup        21
-book       16
-==================================================
-```
+- reads a video file frame-by-frame
+- runs standard `model.predict(...)`
+- saves annotated output video automatically
 
-**Detection chart** (auto-saved on exit):
+## Core pipeline
 
-![Detection Chart](detection_chart_final.png)
-
----
-
-## Setup
-
-### 1. Clone & install dependencies
-
-```bash
-git clone <your-repo-url>
-cd OBJECT_DETECTION
-pip install -r requirements.txt
+```text
+frame input
+  ->
+YOLOv8 model load
+  ->
+detection / tracking
+  ->
+draw boxes + labels + IDs
+  ->
+draw ROI line + HUD
+  ->
+log detections to CSV
+  ->
+save analytics chart + session summary
 ```
 
-### 2. Download YOLOv3 weights
+## Important files
 
-```bash
-# ~248 MB -- download once
-curl -L https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v3_optimal/yolov3.weights -o yolov3.weights
-```
-
-> `yolov3.cfg` and `coco.names` are already included in this repo.
-
-### 3. (Optional) YOLOv8 weights
-
-YOLOv8 weights are **auto-downloaded** on first run via Ultralytics.
-
----
-
-## Usage
-
-```bash
-# YOLOv3 -- webcam (default)
-python YOLO_object_detection_using_opencv_and_python_in_real_time.py
-
-# YOLOv8 nano -- webcam (fastest)
-python YOLO_object_detection_using_opencv_and_python_in_real_time.py --model yolov8n
-
-# YOLOv8 medium on a video file
-python YOLO_object_detection_using_opencv_and_python_in_real_time.py --model yolov8m --source video.mp4
-
-# Save output video
-python YOLO_object_detection_using_opencv_and_python_in_real_time.py --save-video
-
-# GPU (requires CUDA)
-python YOLO_object_detection_using_opencv_and_python_in_real_time.py --model yolov8n --gpu
-
-# Lower confidence threshold (detect more objects)
-python YOLO_object_detection_using_opencv_and_python_in_real_time.py --conf 0.3
-```
-
-### Available models
-
-| Flag | Model | Speed | Accuracy |
-|---|---|---|---|
-| `--model yolov3` | YOLOv3 (OpenCV DNN) | Medium | Good |
-| `--model yolov8n` | YOLOv8 Nano | Fastest | Moderate |
-| `--model yolov8s` | YOLOv8 Small | Fast | Good |
-| `--model yolov8m` | YOLOv8 Medium | Medium | Better |
-| `--model yolov8l` | YOLOv8 Large | Slow | High |
-| `--model yolov8x` | YOLOv8 XLarge | Slowest | Highest |
-
----
-
-## Keyboard Controls
-
-| Key | Action |
+| File | Purpose |
 |---|---|
-| `Q` / `ESC` | Quit |
-| `S` | Save snapshot as `.jpg` |
-| `G` | Save analytics chart (mid-session) |
-| `+` / `=` | Raise confidence threshold +0.05 |
-| `-` | Lower confidence threshold -0.05 |
+| `YOLO_object_detection_using_opencv_and_python_in_real_time.py` | Main runtime script |
+| `train_custom_yolov8.py` | Fine-tuning entry point |
+| `prepare_coco_subset.py` | Downloads a COCO subset and prepares YOLO-format data |
+| `app_streamlit.py` | Simple web UI |
+| `datasets\custom_objects\data.yaml` | Training dataset config |
 
----
+## Install
 
-## Output Files
+```powershell
+cd C:\Users\niran\OBJECT_DETECTION
+C:\Users\niran\.local\bin\python3.12.exe -m pip install --break-system-packages -r requirements.txt
+```
 
-| File | Description |
+## Run the main project
+
+### Webcam tracking
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday
+```
+
+### Video detection
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 2 --source myvideo.mp4 --model yolov8m --preset everyday
+```
+
+## Useful runtime options
+
+| Flag | Example | Purpose |
+|---|---|---|
+| `--mode` | `--mode 1` | `1` = webcam tracking, `2` = video file |
+| `--model` | `--model yolov8m` | Choose model size or custom checkpoint |
+| `--imgsz` | `--imgsz 512` | Lower/higher inference image size |
+| `--preset` | `--preset everyday` | Focus on common classes |
+| `--classes` | `--classes "person,cell phone,bottle"` | Detect only selected classes |
+| `--line-y` | `--line-y 0.6` | ROI line position as fraction of frame height |
+| `--snapshot-classes` | `--snapshot-classes "person,car"` | Auto-save snapshots for selected classes |
+| `--show-speed` | `--show-speed` | Overlay estimated speed in px/s |
+| `--threads` | `--threads 16` | CPU thread count |
+| `--io-queue` | `--io-queue 16` | Threaded capture/writer queue size |
+| `--save-video` | `--save-video` | Save annotated output video |
+| `--export-onnx` | `--export-onnx` | Export selected model to ONNX and exit |
+
+## Example commands
+
+### Count and track common objects on webcam
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday --threads 16 --io-queue 16
+```
+
+### Detect only people and vehicles
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --classes "person,car,bus,truck,motorcycle,bicycle"
+```
+
+### Auto-save person snapshots
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --preset traffic --snapshot-classes "person"
+```
+
+### Export to ONNX
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --model yolov8n --imgsz 640 --export-onnx
+```
+
+## Output artifacts
+
+| Output | Description |
 |---|---|
-| `snapshot_<timestamp>.jpg` | Saved frame (press S) |
-| `detection_log_<timestamp>.csv` | All detections with timestamps + confidence |
-| `detection_chart_final.png` | Bar chart + confidence histogram (auto on quit) |
-| `output_<timestamp>.mp4` | Recorded video (`--save-video`) |
+| `output_<timestamp>.mp4` | Saved annotated video |
+| `detection_log_<timestamp>.csv` | Detection log with IDs and analytics fields |
+| `detection_chart_<timestamp>.png` | Detection summary chart |
+| `snapshots\*.jpg` | Auto-saved evidence frames for selected classes |
 
----
+## Training support
 
-## Architecture
+Prepare a downloadable COCO subset:
 
-```
-frame
-  |
-  v
-preprocess()         -- blobFromImage: resize to 416x416, normalize [0,1], BGR->RGB
-  |
-  v
-run_inference()      -- net.forward() through 3 YOLO output layers
-  |
-  v
-postprocess()        -- decode boxes, apply NMS to remove duplicates
-  |
-  v
-draw_detections()    -- bounding boxes + confidence labels on frame
-  |
-  v
-draw_hud()           -- FPS, inference time, object count overlay
-  |
-  v
-Pandas logging       -- every detection -> DataFrame -> CSV on exit
-  |
-  v
-Matplotlib chart     -- top classes bar chart + confidence histogram
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe prepare_coco_subset.py --train-samples 1500 --val-samples 300
 ```
 
----
+Train a custom model:
 
-## Key Concepts (Interview Reference)
-
-**Non-Maximum Suppression (NMS):**
-YOLO produces many overlapping boxes for the same object. NMS keeps only the box with highest confidence when IOU (Intersection over Union) exceeds a threshold (default 0.4 here).
-
-**Anchor Boxes:**
-YOLOv3 uses 9 predefined anchor sizes (3 per scale) learned from COCO dataset via k-means clustering. YOLOv8 moves to anchor-free detection for simpler training.
-
-**Input Normalisation:**
-Pixel values divided by 255.0 to map [0, 255] -> [0, 1]. Speeds up gradient descent during training and ensures consistent scale.
-
-**YOLOv3 vs YOLOv8:**
-YOLOv3 uses Darknet backbone + OpenCV DNN (no PyTorch needed). YOLOv8 uses PyTorch, supports training/fine-tuning/export to ONNX/TensorRT in one library.
-
----
-
-## Tech Stack
-
-- **Python 3.12**
-- **OpenCV 4.13** -- DNN inference, image processing
-- **NumPy 2.4** -- array ops, NMS, FPS calculation
-- **Pandas 3.0** -- detection logging, CSV I/O, aggregation
-- **Matplotlib 3.10** -- analytics charts
-- **Ultralytics YOLOv8** -- state-of-the-art detection
-
----
-
-## Project Structure
-
-```
-OBJECT_DETECTION/
-├── YOLO_object_detection_using_opencv_and_python_in_real_time.py  # Main script
-├── YOLO_object_detection_WORKING_BACKUP.py                        # Stable backup
-├── yolov3.weights          # YOLOv3 weights (248 MB, not in git)
-├── yolov3.cfg              # YOLOv3 architecture config
-├── coco.names              # 80 COCO class names
-├── requirements.txt        # Python dependencies
-├── detection_chart_final.png  # Latest analytics chart
-└── README.md
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe train_custom_yolov8.py --data datasets/custom_objects/data.yaml --model yolov8s.pt --epochs 30
 ```
 
+## Simple web UI
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe -m streamlit run app_streamlit.py
+```
+
+## Interview talking points
+
+- YOLOv8 is used for one-pass real-time object detection.
+- ByteTrack adds persistent object identity across frames.
+- Counting and line crossing convert raw detection into business logic.
+- CSV logs, charts, and snapshots make the system analytics-friendly.
+- ONNX export shows deployment awareness beyond just model inference.

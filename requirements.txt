@@ -5,10 +5,20 @@ pandas==3.0.2
 matplotlib==3.10.8
 pillow==12.2.0
 
-# YOLOv8 (Ultralytics) -- modern YOLO with training + fine-tuning support
+# YOLOv8 (Ultralytics) — modern YOLO with training + fine-tuning support
 ultralytics>=8.0.0
 
-# PyTorch (auto-installed with ultralytics -- listed for clarity)
+# Config file support
+pyyaml>=6.0
+
+# Testing
+pytest>=7.0
+
+# Optional demo UI
+streamlit>=1.41.0
+
+# Optional: GPU acceleration (install manually for your CUDA version)
 # torch>=2.0.0
 # torchvision>=0.15.0
-# For GPU: install manually from https://pytorch.org/get-started/locally/
+# Optional deployment inference
+# onnxruntime>=1.20.0

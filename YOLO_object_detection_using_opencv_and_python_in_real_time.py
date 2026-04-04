@@ -1,205 +1,626 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Real-Time Object Detection: YOLOv3 + YOLOv8
-=============================================
-Supports both YOLOv3 (OpenCV DNN) and YOLOv8 (Ultralytics).
-Switch with:  python script.py --model yolov8
+Real-Time Object Detection  --  YOLOv8
+========================================
+TWO MODES:
 
-Demonstrates:
-  - OpenCV DNN inference pipeline (YOLOv3)
-  - Ultralytics YOLOv8 inference pipeline
-  - NumPy for numerical operations and stats
-  - Pandas for structured detection logging + CSV export
-  - Matplotlib for detection statistics charts
-  - Modular, production-style code structure
-  - GPU/CPU backend selection
-  - FPS + inference-time monitoring
-  - Configurable confidence threshold (keyboard +/-)
-  - Webcam and video-file support via argparse
-  - Snapshot saving, NMS post-processing
+  MODE 1  --mode 1   Webcam + ByteTrack object tracking
+    Opens webcam. Every detected object gets a persistent Track ID.
+    The same person/car/object keeps the same ID across all frames.
+    Uses model.track() with ByteTrack (built into Ultralytics).
+
+  MODE 2  --mode 2   Video file detection
+    Reads any video file (mp4, avi, mkv) frame by frame.
+    Runs YOLOv8 detection on each frame.
+    Saves annotated output video automatically.
 
 Usage:
-  python script.py                        # YOLOv3, webcam
-  python script.py --model yolov8         # YOLOv8n, webcam
-  python script.py --source video.mp4     # run on video file
-  python script.py --model yolov8 --gpu   # YOLOv8 with GPU
+  python script.py --mode 1                         # webcam + tracking
+  python script.py --mode 2 --source myvideo.mp4    # video file
+  python script.py --mode 1 --conf 0.4              # lower threshold
+  python script.py --mode 2 --source clip.mp4 --gpu # video + GPU
+  python script.py --mode 1 --preset everyday       # common interview objects only
+  python script.py --mode 1 --classes "person,cell phone,bottle,car"
 
-Controls (while window is open):
+Live keyboard controls (both modes):
   Q / ESC  -- quit
-  S        -- save snapshot
-  G        -- save detection stats chart
+  S        -- save a snapshot image
+  G        -- save analytics chart now
   +  /  =  -- raise confidence threshold by 0.05
   -        -- lower confidence threshold by 0.05
 """
 
+# ── Standard library ──────────────────────────────────────────────────────────
 import argparse
 import os
+import queue
+import threading
 import time
 from collections import defaultdict, deque
 from datetime import datetime
 
-import cv2
-import matplotlib
-matplotlib.use("Agg")          # non-interactive backend (safe for all platforms)
+# ── Third-party libraries ─────────────────────────────────────────────────────
+import cv2                   # OpenCV: reads webcam/video, draws boxes on frames
+import matplotlib            # Plotting library
+matplotlib.use("Agg")        # Write charts to file (not screen) — works everywhere
 import matplotlib.pyplot as plt
-import numpy as np
-import pandas as pd
+import numpy as np           # Fast number arrays
+import pandas as pd          # Structured table for logging detections
+import torch
 
-# ── Paths ──────────────────────────────────────────────────────────────────────
-BASE_DIR = r"C:\Users\niran\OBJECT_DETECTION"
-WEIGHTS  = os.path.join(BASE_DIR, "yolov3.weights")
-CONFIG   = os.path.join(BASE_DIR, "yolov3.cfg")
-NAMES    = os.path.join(BASE_DIR, "coco.names")
+# ── Ultralytics YOLOv8 ────────────────────────────────────────────────────────
+from ultralytics import YOLO  # pip install ultralytics
 
-# ── Defaults ───────────────────────────────────────────────────────────────────
-INPUT_SIZE     = (416, 416)   # YOLO input resolution (multiple of 32)
-NMS_THRESHOLD  = 0.4          # Non-Maximum Suppression IOU threshold
-DEFAULT_CONF   = 0.5          # Confidence threshold
+# ── Settings ──────────────────────────────────────────────────────────────────
+BASE_DIR     = os.path.dirname(os.path.abspath(__file__))  # folder of this script
+DEFAULT_CONF = 0.5     # only show detections with confidence > 50%
+FPS_WINDOW   = 30      # smooth FPS over last 30 frames
+
+# Built-in class groups so you can focus detection on relevant objects instead of
+# scanning all 80 COCO classes every time. Fewer target classes often means a
+# cleaner demo and fewer distracting detections in interviews.
+CLASS_PRESETS = {
+    "everyday": [
+        "person", "cell phone", "mouse", "bottle", "cup",
+        "car", "motorcycle", "bicycle", "bus", "truck", "book", "laptop"
+    ],
+    "traffic": ["person", "car", "motorcycle", "bicycle", "bus", "truck"],
+    "desk": ["cell phone", "mouse", "bottle", "cup", "book", "laptop"],
+}
+
+CLASS_ALIASES = {
+    "mobile": "cell phone",
+    "phone": "cell phone",
+    "mobile phone": "cell phone",
+    "bike": "bicycle",
+    "motorbike": "motorcycle",
+}
 
 
-# ── Model loading ──────────────────────────────────────────────────────────────
-def load_model(weights: str, config: str, names: str, use_gpu: bool = False):
+def normalize_model_name(model_name: str) -> str:
+    """Append `.pt` when the user passes a bare YOLO model name like `yolov8m`."""
+    root, ext = os.path.splitext(model_name)
+    return model_name if ext else f"{root}.pt"
+
+
+# FILE ROADMAP:
+#   1. Performance helpers        -> threading + CPU utilization
+#   2. Class selection helper     -> maps user class names to COCO IDs
+#   3. Theory block               -> YOLOv8 + ByteTrack explanation
+#   4. Pipeline stages            -> load model, draw boxes, draw HUD
+#   5. Analytics                  -> save chart + print summary
+#   6. Execution loop             -> frame-by-frame runtime logic
+#   7. CLI entry point            -> parse args and launch everything
+#
+# Reading the file in this order makes project explanation easier in interviews.
+
+# ══════════════════════════════════════════════════════════════════════════════
+# SECTION 1: PERFORMANCE HELPERS
+# ══════════════════════════════════════════════════════════════════════════════
+def configure_runtime_threads(use_gpu: bool, requested_threads: int | None = None):
     """
-    Load YOLOv3 via OpenCV DNN module.
-    Optionally uses CUDA backend if a compatible GPU is present.
-    Returns net, class list, output layer names, and per-class colours.
+    Tune OpenCV and PyTorch thread counts to use the CPU more aggressively.
+    This mainly helps when running on CPU.
     """
-    net = cv2.dnn.readNet(weights, config)
+    cpu_count = os.cpu_count() or 4
 
-    if use_gpu:
-        net.setPreferableBackend(cv2.dnn.DNN_BACKEND_CUDA)
-        net.setPreferableTarget(cv2.dnn.DNN_TARGET_CUDA)
-        print("[INFO] Using CUDA backend")
-    else:
-        net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
-        net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
-        print("[INFO] Using CPU backend")
+    # Using *all* logical CPU threads for both OpenCV and Torch can oversubscribe
+    # the machine and sometimes make performance worse or less stable. Keep a
+    # little headroom by default unless the user explicitly overrides it.
+    default_threads = max(1, cpu_count - 2)
+    threads = requested_threads if requested_threads and requested_threads > 0 else default_threads
+    threads = max(1, min(threads, cpu_count))
 
-    with open(names) as f:
-        classes = [line.strip() for line in f.readlines()]
+    # OpenCV uses its own internal thread pool for operations like resize,
+    # color conversion, decoding, and drawing.
+    cv2.setUseOptimized(True)
+    cv2.setNumThreads(threads)
 
-    layer_names   = net.getLayerNames()
-    output_layers = [layer_names[i - 1] for i in net.getUnconnectedOutLayers()]
+    effective_gpu = use_gpu and torch.cuda.is_available()
 
-    # Fixed seed so colours are reproducible across runs
-    rng    = np.random.default_rng(42)
-    colors = rng.integers(50, 255, size=(len(classes), 3)).tolist()
+    # PyTorch CPU inference also benefits from explicit thread control.
+    # We only tune Torch threads when actually running on CPU.
+    if not effective_gpu:
+        torch.set_num_threads(threads)
+        interop = max(1, min(4, threads // 2))
+        try:
+            torch.set_num_interop_threads(interop)
+        except RuntimeError:
+            pass  # Already set; safe to ignore
 
-    print(f"[INFO] Model loaded — {len(classes)} classes")
-    return net, classes, output_layers, colors
+    print(f"[INFO] Runtime threads configured -> OpenCV:{threads} | Torch:{threads if not effective_gpu else 'GPU mode'}")
+    return threads
 
 
-# ── Pre-processing ─────────────────────────────────────────────────────────────
-def preprocess(frame: np.ndarray) -> np.ndarray:
+class ThreadedVideoCapture:
     """
-    Convert frame to a normalised blob suitable for YOLOv3.
-    Normalisation: pixel values → [0, 1] (dividing by 255).
-    swapRB=True converts BGR (OpenCV default) → RGB.
+    Read frames in a background thread so inference does not block camera/video I/O.
+
+    Why this helps:
+    - Without threading, the loop waits for `cap.read()` and then waits for inference.
+    - With threading, frame grabbing continues in parallel while the model processes
+      the previous frame.
     """
-    return cv2.dnn.blobFromImage(
-        frame, 1 / 255.0, INPUT_SIZE, swapRB=True, crop=False
-    )
+
+    def __init__(self, source, queue_size: int = 8):
+        self.cap = cv2.VideoCapture(source)
+        self.queue = queue.Queue(maxsize=queue_size)
+        self.stopped = False
+        self._reader = None
+        self._release_lock = threading.Lock()
+
+    def isOpened(self):
+        return self.cap.isOpened()
+
+    def start(self):
+        self._reader = threading.Thread(target=self._update, daemon=True)
+        self._reader.start()
+        return self
+
+    def _update(self):
+        while not self.stopped:
+            ret, frame = self.cap.read()
+            if not ret:
+                self.stopped = True
+                break
+            # If inference is slower than capture, keep only the newest frames.
+            # This reduces lag for live webcam mode.
+            if self.queue.full():
+                try:
+                    self.queue.get_nowait()
+                except queue.Empty:
+                    pass
+            self.queue.put((ret, frame))
+
+    def read(self):
+        if self.stopped and self.queue.empty():
+            return False, None
+        try:
+            return self.queue.get(timeout=1.0)
+        except queue.Empty:
+            return False, None
+
+    def get(self, prop_id):
+        return self.cap.get(prop_id)
+
+    def release(self):
+        with self._release_lock:
+            if self.stopped:
+                if self.cap.isOpened():
+                    self.cap.release()
+                return
+            self.stopped = True
+            if self._reader is not None and self._reader.is_alive():
+                self._reader.join(timeout=2.0)
+            if self.cap.isOpened():
+                self.cap.release()
 
 
-# ── Inference ──────────────────────────────────────────────────────────────────
-def run_inference(net, blob: np.ndarray, output_layers: list):
-    """Forward pass through the network. Returns raw detections + wall-clock time."""
-    net.setInput(blob)
-    t0   = time.perf_counter()
-    outs = net.forward(output_layers)
-    return outs, time.perf_counter() - t0
-
-
-# ── Post-processing (decode + NMS) ─────────────────────────────────────────────
-def postprocess(outs, frame_shape, conf_thresh: float):
+class ThreadedVideoWriter:
     """
-    Decode YOLO outputs → bounding boxes, then apply Non-Maximum Suppression.
-    NMS removes duplicate boxes for the same object (key concept in object detection).
-    Returns filtered boxes, confidences, class IDs, and NMS indices.
+    Write frames on a background thread so disk I/O does not block inference.
+
+    Why this helps:
+    - Video encoding + disk writes can be slow.
+    - Pushing writes to a separate thread keeps the main loop focused on inference.
     """
-    h, w = frame_shape[:2]
-    boxes, confidences, class_ids = [], [], []
 
-    for out in outs:
-        for detection in out:
-            scores    = detection[5:]
-            class_id  = int(np.argmax(scores))
-            confidence = float(scores[class_id])
+    def __init__(self, path: str, fourcc: int, fps: float, size: tuple[int, int], queue_size: int = 32):
+        self.writer = cv2.VideoWriter(path, fourcc, fps, size)
+        self.queue = queue.Queue(maxsize=queue_size)
+        self.stopped = False
+        if not self.writer.isOpened():
+            self.stopped = True
+            raise RuntimeError(f"Cannot open video writer for: {path}")
+        self._thread = threading.Thread(target=self._update, daemon=True)
+        self._thread.start()
 
-            if confidence > conf_thresh:
-                cx = int(detection[0] * w)
-                cy = int(detection[1] * h)
-                bw = int(detection[2] * w)
-                bh = int(detection[3] * h)
-                x  = cx - bw // 2
-                y  = cy - bh // 2
+    def _update(self):
+        while not self.stopped or not self.queue.empty():
+            try:
+                frame = self.queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            self.writer.write(frame)
 
-                boxes.append([x, y, bw, bh])
-                confidences.append(confidence)
-                class_ids.append(class_id)
+    def write(self, frame):
+        if self.stopped:
+            return
+        # If the queue is full, drop the oldest pending frame instead of blocking
+        # the main inference loop.
+        if self.queue.full():
+            try:
+                self.queue.get_nowait()
+            except queue.Empty:
+                pass
+        self.queue.put(frame.copy())
 
-    # NMS — suppresses overlapping boxes, keeping only the most confident one
-    indexes = cv2.dnn.NMSBoxes(boxes, confidences, conf_thresh, NMS_THRESHOLD)
-    return boxes, confidences, class_ids, indexes
+    def release(self):
+        if self.stopped:
+            if self.writer.isOpened():
+                self.writer.release()
+            return
+        self.stopped = True
+        self._thread.join(timeout=5.0)
+        self.writer.release()
 
 
-# ── Drawing ────────────────────────────────────────────────────────────────────
-def draw_detections(frame, boxes, confidences, class_ids, indexes, classes, colors):
-    """Draw bounding boxes with semi-transparent label backgrounds."""
-    font     = cv2.FONT_HERSHEY_SIMPLEX
-    detected = []
+# ══════════════════════════════════════════════════════════════════════════════
+# SECTION 2: CLASS SELECTION HELPER
+# ══════════════════════════════════════════════════════════════════════════════
+def resolve_class_ids(model, classes_arg: str | None, preset: str | None):
+    """
+    Convert user-friendly class names into COCO class IDs.
 
-    for i in range(len(boxes)):
-        if i not in indexes:
+    Examples:
+      --classes "person,mobile,bottle"
+      --preset everyday
+
+    Returns:
+      class_ids   -- list[int] or None (None means detect all 80 classes)
+      warnings    -- list[str] of unsupported class names
+    """
+    requested = []
+
+    if preset:
+        requested.extend(CLASS_PRESETS[preset])
+
+    if classes_arg:
+        requested.extend([item.strip().lower() for item in classes_arg.split(",") if item.strip()])
+
+    if not requested:
+        return None, []
+
+    normalized_to_id = {name.lower(): idx for idx, name in model.names.items()}
+    class_ids = []
+    warnings = []
+
+    for raw_name in requested:
+        name = CLASS_ALIASES.get(raw_name, raw_name)
+        class_id = normalized_to_id.get(name)
+        if class_id is None:
+            warnings.append(raw_name)
             continue
+        if class_id not in class_ids:
+            class_ids.append(class_id)
 
-        x, y, bw, bh = boxes[i]
-        label  = classes[class_ids[i]]
-        conf   = confidences[i]
-        color  = colors[class_ids[i]]
-        text   = f"{label}  {conf:.2f}"
+    return class_ids or None, warnings
 
-        # Bounding box
-        cv2.rectangle(frame, (x, y), (x + bw, y + bh), color, 2)
 
-        # Label background (filled rectangle behind text)
+def resolve_class_names(model, classes_arg: str | None):
+    """Resolve a comma-separated class string into canonical COCO class names."""
+    if not classes_arg:
+        return set(), []
+
+    normalized_names = {name.lower(): name for _, name in model.names.items()}
+    resolved = set()
+    warnings = []
+
+    for raw_name in [item.strip().lower() for item in classes_arg.split(",") if item.strip()]:
+        name = CLASS_ALIASES.get(raw_name, raw_name)
+        canonical = normalized_names.get(name)
+        if canonical is None:
+            warnings.append(raw_name)
+            continue
+        resolved.add(canonical)
+
+    return resolved, warnings
+
+
+def ts_to_seconds(timestamp: str) -> float:
+    """Convert ISO timestamp string into Unix seconds for speed estimation math."""
+    return datetime.fromisoformat(timestamp).timestamp()
+
+
+def export_onnx_model(model_name: str, imgsz: int, use_gpu: bool):
+    """
+    Export the selected YOLO model to ONNX so the project can later use a more
+    deployment-friendly backend like ONNX Runtime.
+    """
+    model_path = normalize_model_name(model_name)
+    export_model = YOLO(model_path)
+    half = use_gpu and torch.cuda.is_available()
+    print(f"[INFO] Exporting {model_path} -> ONNX | imgsz={imgsz} | half={half}")
+    onnx_path = export_model.export(format="onnx", imgsz=imgsz, dynamic=True, half=half)
+    print(f"[INFO] ONNX export complete -> {onnx_path}")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# SECTION 3: THEORY BLOCK
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# HOW YOLOV8 WORKS
+#
+# ══════════════════════════════════════════════════════════════════════════════
+#
+#  Input image (any size)
+#       |
+#       v
+#  [1] BACKBONE  (CSP-Darknet / C2f layers)
+#       Extracts features: edges -> textures -> shapes -> objects
+#       Think of it as the "eyes" of the network.
+#       Each convolutional layer learns to detect increasingly complex patterns.
+#
+#       |
+#       v
+#  [2] NECK  (FPN + PAN = Feature Pyramid Network)
+#       Combines features from different depths of the backbone.
+#       Shallow layers = small fine details (good for small objects like bottles)
+#       Deep layers   = big abstract shapes (good for large objects like buses)
+#       FPN merges these so the model can detect both small AND large objects.
+#
+#       |
+#       v
+#  [3] HEAD  (Detection Head -- ANCHOR FREE in YOLOv8)
+#       For every position in the feature map, predicts:
+#         - Bounding box: x_centre, y_centre, width, height
+#         - Confidence score: how sure is the model an object is here?
+#         - Class scores: which of the 80 COCO classes is it?
+#       YOLOv8 is ANCHOR FREE -- older versions (v3) needed pre-defined "anchor
+#       box" templates. YOLOv8 predicts box sizes directly from scratch.
+#
+#       |
+#       v
+#  [4] NMS  (Non-Maximum Suppression -- done automatically inside model.predict)
+#       Problem: the model often predicts many overlapping boxes for the same object.
+#       NMS solution:
+#         - Keep the box with the highest confidence.
+#         - Remove all other boxes that overlap it by more than 40% (IOU > 0.4).
+#         - Repeat until no overlapping boxes remain.
+#       IOU = Intersection over Union = how much two boxes overlap (0=none, 1=perfect)
+#
+#       |
+#       v
+#  Output: list of clean, non-overlapping detections
+#          each with: (x1, y1, x2, y2, confidence, class_id)
+#
+# WHY YOLOV8 IS FAST:
+#   Traditional detectors (R-CNN family) look at the image TWICE:
+#     Pass 1: find regions that might contain objects
+#     Pass 2: classify each region
+#   YOLOv8 does it ALL in ONE forward pass -> much faster -> real-time capable.
+#
+# ══════════════════════════════════════════════════════════════════════════════
+# WHAT IS BYTETRACK? (MODE 1)
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# Detection (model.predict):  each frame is independent.
+#   Frame 1: person at position A -- just a box, no ID
+#   Frame 2: person at position B -- different box, no connection to frame 1
+#
+# Tracking (model.track with ByteTrack):
+#   ByteTrack links detections across frames using IoU matching.
+#   Frame 1: person at A -> assigned Track ID=1
+#   Frame 2: person at B (moved slightly) -> still Track ID=1
+#   Frame 3: person temporarily hidden -> ByteTrack keeps ID alive
+#   Frame 4: person reappears -> still Track ID=1
+#
+#   How ByteTrack matches:
+#     1. High-confidence detections matched first via IoU overlap
+#     2. Low-confidence detections matched second (catches occluded objects)
+#     3. Unmatched tracks kept alive briefly (object may reappear)
+#
+#   Result: persistent integer ID per object across the whole video.
+#   Built into Ultralytics -- just use model.track() instead of model.predict().
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# SECTION 4: PIPELINE STAGES
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# Stage 1 of the pipeline:
+#   Load the YOLO model once at startup, choose CPU/GPU device, and precompute
+#   one display color per class for box drawing.
+def load_model(model_name: str = "yolov8n.pt", use_gpu: bool = False):
+    """
+    Load a pretrained YOLOv8 model.
+
+    Model size options (speed vs accuracy trade-off):
+      yolov8n  — nano    fastest  ~3ms/frame   mAP 37.3   <- good for webcam
+      yolov8s  — small           ~6ms/frame   mAP 44.9
+      yolov8m  — medium          ~12ms/frame  mAP 50.2
+      yolov8l  — large           ~20ms/frame  mAP 52.9
+      yolov8x  — xlarge slowest  ~40ms/frame  mAP 53.9   <- most accurate
+
+    mAP = mean Average Precision = standard accuracy benchmark for detection.
+    Higher mAP = model misses fewer objects and has fewer wrong detections.
+
+    The model file (e.g. yolov8n.pt) is downloaded automatically on first run.
+    It was pretrained on the COCO dataset: 80 common object classes.
+
+    Returns:
+      model  — the loaded YOLO model, ready to run
+      colors — one unique color per class (for drawing boxes)
+    """
+    model_name = normalize_model_name(model_name)
+    model = YOLO(model_name)
+
+    if use_gpu and not torch.cuda.is_available():
+        print("[WARN] CUDA GPU requested, but this PyTorch build has no CUDA support.")
+        print("[WARN] Falling back to CPU. Install CUDA-enabled PyTorch to use --gpu.")
+        use_gpu = False
+
+    device = "cuda" if use_gpu else "cpu"
+    model.to(device)
+
+    # Assign a fixed, reproducible color to each of the 80 classes
+    rng    = np.random.default_rng(seed=42)
+    colors = rng.integers(50, 255, size=(len(model.names), 3)).tolist()
+
+    print(f"[INFO] YOLOv8 loaded: {model_name} | device={device.upper()} | {len(model.names)} classes")
+    return model, colors
+
+
+# Stage 2b of the pipeline:
+#   Convert model outputs into visible results by drawing boxes, labels,
+#   confidence scores, and Track IDs (in tracking mode).
+def draw_boxes(frame: np.ndarray, results, colors: list, mode: int):
+    """
+    Draw bounding boxes on the frame for both modes.
+
+    MODE 1 (tracking): label shows  "ID:3  person  0.91"
+    MODE 2 (detection): label shows "person  0.91"
+
+    results.boxes fields:
+      .xyxy  -- [x1, y1, x2, y2] corner pixel coordinates
+      .conf  -- confidence score (0.0 to 1.0)
+      .cls   -- class index (0-79 for COCO)
+      .id    -- track ID (only set in tracking mode, else None)
+    """
+    detected = []
+    font     = cv2.FONT_HERSHEY_SIMPLEX
+
+    if results.boxes is None or len(results.boxes) == 0:
+        return frame, detected
+
+    for box in results.boxes:
+        x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+        conf     = float(box.conf[0])
+        class_id = int(box.cls[0])
+        label    = results.names[class_id]
+        color    = colors[class_id % len(colors)]
+        track_id = int(box.id[0]) if mode == 1 and box.id is not None else None
+        center_x = int((x1 + x2) / 2)
+        center_y = int((y1 + y2) / 2)
+
+        # Include Track ID in label for mode 1
+        if track_id is not None:
+            text = f"ID:{track_id}  {label}  {conf:.2f}"
+        else:
+            text = f"{label}  {conf:.2f}"
+
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
         (tw, th), _ = cv2.getTextSize(text, font, 0.55, 1)
-        cv2.rectangle(frame, (x, y - th - 10), (x + tw + 6, y), color, -1)
-        cv2.putText(frame, text, (x + 3, y - 4), font, 0.55, (0, 0, 0), 1, cv2.LINE_AA)
+        cv2.rectangle(frame, (x1, y1 - th - 10), (x1 + tw + 6, y1), color, -1)
+        cv2.putText(frame, text, (x1 + 3, y1 - 4), font, 0.55, (0, 0, 0), 1, cv2.LINE_AA)
 
-        detected.append((label, conf))
+        detected.append({
+            "class": label,
+            "class_id": class_id,
+            "confidence": conf,
+            "track_id": track_id,
+            "center_x": center_x,
+            "center_y": center_y,
+            "x1": x1,
+            "y1": y1,
+            "x2": x2,
+            "y2": y2,
+        })
 
     return frame, detected
 
 
-# ── HUD overlay ────────────────────────────────────────────────────────────────
-def draw_hud(frame, fps: float, inference_ms: float, total_objects: int, conf_thresh: float):
+# Stage 3 of the pipeline:
+#   Draw a small monitoring dashboard directly on the frame so the user can see
+#   speed, confidence threshold, active mode, and object count in real time.
+def draw_hud(frame, fps: float, inf_ms: float, n_objects: int, conf_thresh: float, mode: int, stats: dict | None = None, class_counts: dict | None = None):
     """
-    Semi-transparent HUD showing real-time performance metrics.
-    FPS and inference time are key indicators of model efficiency.
+    Draw a HUD (Heads-Up Display) box in the top-left corner.
+    Shows mode, FPS, inference time, confidence threshold, object count.
+    Optionally draws a class-wise counter panel in the top-right corner.
+
+    cv2.addWeighted blends a dark rectangle with the live frame at 45/55 ratio
+    to create the semi-transparent effect.
     """
     overlay = frame.copy()
-    cv2.rectangle(overlay, (0, 0), (270, 120), (0, 0, 0), -1)
+    hud_height = 170 if stats else 130
+    cv2.rectangle(overlay, (0, 0), (320, hud_height), (0, 0, 0), -1)
+
+    # Class-wise counter panel (top-right corner)
+    if class_counts:
+        w = frame.shape[1]
+        panel_w = 200
+        line_h = 22
+        panel_h = 30 + len(class_counts) * line_h
+        cv2.rectangle(overlay, (w - panel_w, 0), (w, panel_h), (0, 0, 0), -1)
+
     cv2.addWeighted(overlay, 0.45, frame, 0.55, 0, frame)
 
+    mode_text = "MODE 1: Webcam + Tracking" if mode == 1 else "MODE 2: Video Detection"
     h = frame.shape[0]
-    cv2.putText(frame, f"FPS:        {fps:5.1f}",          (10, 22),  cv2.FONT_HERSHEY_SIMPLEX, 0.6,  (0, 255,   0), 2)
-    cv2.putText(frame, f"Inference:  {inference_ms:5.1f} ms", (10, 46),  cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 1)
-    cv2.putText(frame, f"Conf thresh:{conf_thresh:.2f}",    (10, 70),  cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255,  0), 1)
-    cv2.putText(frame, f"Objects:    {total_objects}",      (10, 94),  cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 100, 100), 1)
-    cv2.putText(frame, "Q:quit  S:snap  G:chart  +/-:conf", (10, h - 10),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.42, (200, 200, 200), 1)
+    f = cv2.FONT_HERSHEY_SIMPLEX
+
+    cv2.putText(frame, mode_text,                     (10, 20),   f, 0.5,  (100, 255, 100), 1)
+    cv2.putText(frame, f"FPS:         {fps:5.1f}",    (10, 44),   f, 0.6,  (0, 255, 0),     2)
+    cv2.putText(frame, f"Inference:   {inf_ms:5.1f} ms", (10, 68), f, 0.55, (0, 255, 255),   1)
+    cv2.putText(frame, f"Conf thresh: {conf_thresh:.2f}", (10, 92), f, 0.55, (255, 255, 0),  1)
+    cv2.putText(frame, f"Objects:     {n_objects}",   (10, 116),  f, 0.55, (255, 100, 100), 1)
+    if stats:
+        cv2.putText(frame, f"Unique IDs:  {stats['unique_ids']}", (10, 140), f, 0.55, (255, 180, 0), 1)
+        cv2.putText(frame, f"Line count:  {stats['line_cross_count']}", (10, 164), f, 0.55, (180, 255, 180), 1)
+
+    # Draw per-class counts on the right panel
+    if class_counts:
+        w = frame.shape[1]
+        panel_w = 200
+        line_h = 22
+        cv2.putText(frame, "Class Counts", (w - panel_w + 8, 18), f, 0.5, (180, 220, 255), 1)
+        for i, (cls_name, cnt) in enumerate(sorted(class_counts.items(), key=lambda x: -x[1])):
+            y_pos = 38 + i * line_h
+            cv2.putText(frame, f"{cls_name}: {cnt}", (w - panel_w + 8, y_pos), f, 0.48, (255, 255, 255), 1)
+
+    cv2.putText(frame, "Q:quit  S:snap  G:chart  +/-:conf",
+                (10, h - 10), f, 0.42, (200, 200, 200), 1)
     return frame
 
 
-# ── Analytics ──────────────────────────────────────────────────────────────────
+def draw_counting_line(frame, y_position: int):
+    """Draw the virtual ROI line used for line-crossing analytics."""
+    cv2.line(frame, (0, y_position), (frame.shape[1], y_position), (255, 180, 0), 2)
+    cv2.putText(frame, "ROI / Count Line", (10, max(20, y_position - 8)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 180, 0), 1)
+    return frame
+
+
+def draw_trails(frame: np.ndarray, track_positions: dict, colors: list, names: dict):
+    """
+    Draw motion trails for tracked objects.
+
+    Each tracked ID gets a polyline connecting its recent center positions.
+    The trail fades from thin+dim (oldest) to thick+bright (newest) using
+    graduated line segments.  This visually communicates object motion
+    direction and speed without cluttering the frame.
+
+    track_positions: {track_id: deque([(cx, cy, class_id), ...])}
+    """
+    for track_id, points in track_positions.items():
+        if len(points) < 2:
+            continue
+        pts = [(p[0], p[1]) for p in points]
+        class_id = points[-1][2]
+        base_color = colors[class_id % len(colors)]
+
+        n = len(pts)
+        for i in range(1, n):
+            # Fade alpha and thickness: oldest=thin/dim, newest=thick/bright
+            alpha = i / n
+            thickness = max(1, int(alpha * 4))
+            color = tuple(int(c * (0.3 + 0.7 * alpha)) for c in base_color)
+            cv2.line(frame, pts[i - 1], pts[i], color, thickness, cv2.LINE_AA)
+
+    return frame
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# SECTION 5: ANALYTICS
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# Stage 4a of the pipeline:
+#   Turn the raw detection log into a chart that summarizes what the model saw
+#   during the session.
 def save_chart(df: pd.DataFrame, path: str):
     """
-    Use Matplotlib to produce a two-panel analytics chart:
-      Left  — bar chart of top-10 most detected classes
-      Right — histogram of confidence score distribution
-    Useful for understanding model behaviour and dataset bias.
+    Save a 2-panel analytics chart to disk using Matplotlib.
+
+    Panel 1 — Bar chart: top 10 most detected object classes.
+    Panel 2 — Histogram: distribution of confidence scores.
+
+    Why is this useful?
+      - Bar chart shows if the model is biased toward certain classes.
+      - Histogram shows if detections are confident (scores near 1.0)
+        or uncertain (scores spread across 0.5-0.7).
     """
     if df.empty:
         print("[WARN] No detections to chart.")
@@ -207,16 +628,16 @@ def save_chart(df: pd.DataFrame, path: str):
 
     counts = df["class"].value_counts().head(10)
     fig, axes = plt.subplots(1, 2, figsize=(13, 5))
-    fig.suptitle("YOLOv3 Detection Analytics", fontsize=15, fontweight="bold")
+    fig.suptitle("YOLOv8 Detection Analytics", fontsize=15, fontweight="bold")
 
-    # Bar chart
-    axes[0].bar(counts.index, counts.values, color=plt.cm.tab10.colors[: len(counts)])
+    # Left: class frequency
+    axes[0].bar(counts.index, counts.values, color=plt.cm.tab10.colors[:len(counts)])
     axes[0].set_title("Top Detected Classes")
     axes[0].set_xlabel("Class")
     axes[0].set_ylabel("Count")
     axes[0].tick_params(axis="x", rotation=30)
 
-    # Confidence histogram
+    # Right: confidence score distribution
     axes[1].hist(df["confidence"].values, bins=20, color="steelblue", edgecolor="black")
     axes[1].set_title("Confidence Score Distribution")
     axes[1].set_xlabel("Confidence")
@@ -228,203 +649,483 @@ def save_chart(df: pd.DataFrame, path: str):
     print(f"[INFO] Chart saved -> {path}")
 
 
+# Stage 4b of the pipeline:
+#   Print a short console summary after the run ends so the user can quickly
+#   review session-level statistics.
 def print_summary(df: pd.DataFrame):
-    """Print a Pandas-powered session summary to the console."""
+    """Print a session summary using Pandas statistics."""
     if df.empty:
-        print("[INFO] No detections recorded this session.")
+        print("[INFO] No detections this session.")
         return
 
-    print("\n" + "=" * 50)
+    print("\n" + "=" * 48)
     print("  SESSION SUMMARY")
-    print("=" * 50)
+    print("=" * 48)
     print(f"  Total detections : {len(df)}")
     print(f"  Unique classes   : {df['class'].nunique()}")
     print(f"  Mean confidence  : {df['confidence'].mean():.3f}")
     print(f"  Max confidence   : {df['confidence'].max():.3f}")
     print("\n  Top detected objects:")
     print(df["class"].value_counts().head(10).to_string(header=False))
-    print("=" * 50 + "\n")
+    print("=" * 48 + "\n")
 
 
-# ── Main ───────────────────────────────────────────────────────────────────────
-# ── YOLOv8 support (Ultralytics) ──────────────────────────────────────────────
-
-def run_yolov8(frame: np.ndarray, model, conf_thresh: float, classes, colors):
+# ══════════════════════════════════════════════════════════════════════════════
+# SECTION 6: EXECUTION LOOP
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# Core execution loop:
+#   Read frame -> run detection/tracking -> draw boxes -> update HUD -> display
+#   frame -> optionally save frame -> log detections for analytics.
+def _run_loop(
+    cap,
+    model,
+    colors,
+    conf_thresh,
+    mode,
+    writer=None,
+    class_ids=None,
+    imgsz: int = 640,
+    line_y_ratio: float = 0.6,
+    auto_snapshot_classes: set[str] | None = None,
+    show_speed: bool = False,
+    trail_length: int = 0,
+    log_low_conf: bool = False,
+    low_conf_threshold: float = 0.15,
+):
     """
-    Run inference using Ultralytics YOLOv8.
-    YOLOv8 is the current state-of-the-art YOLO — faster, more accurate,
-    supports detection, segmentation, pose, and classification in one library.
-    Returns annotated frame and list of (label, confidence) tuples.
+    Shared main loop for both modes.
+    MODE 1: uses model.track() with persist=True  -> ByteTrack tracking
+    MODE 2: uses model.predict()                  -> per-frame detection only
     """
-    import time
-    t0      = time.perf_counter()
-    results = model.predict(frame, conf=conf_thresh, verbose=False)[0]
-    inf_time = time.perf_counter() - t0
+    fps_buffer    = deque(maxlen=FPS_WINDOW)
+    detection_log = []
+    timestamp     = datetime.now().strftime("%Y%m%d_%H%M%S")
+    total_frames  = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))  # 0 for webcam
+    frame_num     = 0
+    unique_ids    = set()
+    unique_ids_by_class = defaultdict(set)
+    line_cross_ids = set()
+    line_cross_count = 0
+    track_history = {}
+    # track_positions stores a deque of (center_x, center_y, class_id) per
+    # track ID, used to draw motion trails on the frame.
+    track_positions = defaultdict(lambda: deque(maxlen=max(trail_length, 2)))
+    line_y_position = None
+    auto_snapshot_classes = auto_snapshot_classes or set()
+    snapshot_ids = set()
+    snapshots_dir = os.path.join(BASE_DIR, "snapshots")
+    if auto_snapshot_classes:
+        os.makedirs(snapshots_dir, exist_ok=True)
+    # best_frames: for each track ID, store the highest-confidence detection
+    # crop so we can save the clearest image of each unique object on exit.
+    best_frames = {}  # {track_id: {"conf": float, "crop": np.ndarray, "class": str}}
+    # low_conf_log: borderline detections (between low_conf_threshold and conf_thresh)
+    # that the model is unsure about — useful for reviewing false positives/negatives
+    low_conf_log = []
 
-    detected = []
-    font = cv2.FONT_HERSHEY_SIMPLEX
-
-    for box in results.boxes:
-        x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
-        conf      = float(box.conf[0])
-        class_id  = int(box.cls[0])
-        label     = model.names[class_id]
-        color     = colors[class_id % len(colors)]
-        text      = f"{label}  {conf:.2f}"
-
-        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-        (tw, th), _ = cv2.getTextSize(text, font, 0.55, 1)
-        cv2.rectangle(frame, (x1, y1 - th - 10), (x1 + tw + 6, y1), color, -1)
-        cv2.putText(frame, text, (x1 + 3, y1 - 4), font, 0.55, (0, 0, 0), 1, cv2.LINE_AA)
-        detected.append((label, conf))
-
-    return frame, detected, inf_time
-
-
-def load_yolov8(model_name: str = "yolov8n.pt", use_gpu: bool = False):
-    """
-    Load a YOLOv8 model via Ultralytics.
-    Model variants (speed vs accuracy trade-off):
-      yolov8n  -- nano   (fastest, ~3ms)
-      yolov8s  -- small
-      yolov8m  -- medium
-      yolov8l  -- large
-      yolov8x  -- xlarge (most accurate, ~10ms on GPU)
-    Model is auto-downloaded on first use.
-    """
     try:
-        from ultralytics import YOLO
-    except ImportError:
-        print("[ERROR] ultralytics not installed. Run: pip install ultralytics")
-        return None, None, None
+        while True:
+            t_frame = time.perf_counter()
+            ret, frame = cap.read()
+            if not ret:
+                if mode == 2:
+                    print("\n[INFO] Video finished.")
+                break
 
-    model  = YOLO(model_name)
-    device = "cuda" if use_gpu else "cpu"
-    model.to(device)
+            frame_num += 1
+            if line_y_position is None:
+                line_y_position = int(frame.shape[0] * line_y_ratio)
 
-    rng    = np.random.default_rng(42)
-    colors = rng.integers(50, 255, size=(len(model.names), 3)).tolist()
+            # MODE 1: model.track() — detect + assign/maintain Track IDs via ByteTrack
+            # persist=True tells the tracker to remember IDs between frames
+            # MODE 2: model.predict() — standard per-frame detection, no tracking
+            t_inf = time.perf_counter()
+            if mode == 1:
+                results = model.track(
+                    frame,
+                    conf=conf_thresh,
+                    persist=True,
+                    verbose=False,
+                    classes=class_ids,
+                    imgsz=imgsz,
+                )[0]
+            else:
+                results = model.predict(
+                    frame,
+                    conf=conf_thresh,
+                    verbose=False,
+                    classes=class_ids,
+                    imgsz=imgsz,
+                )[0]
+            inf_ms = (time.perf_counter() - t_inf) * 1000
 
-    print(f"[INFO] YOLOv8 loaded: {model_name} on {device.upper()} | {len(model.names)} classes")
-    return model, list(model.names.values()), colors
+            frame, detected = draw_boxes(frame, results, colors, mode)
+            if mode == 1 and line_y_position is not None:
+                frame = draw_counting_line(frame, line_y_position)
+
+            # Low-confidence logging: capture borderline detections every 5 frames
+            # These are detections between low_conf_threshold and conf_thresh —
+            # objects the model is unsure about, useful for reviewing false positives.
+            if log_low_conf and frame_num % 5 == 0:
+                low_results = model.predict(
+                    frame, conf=low_conf_threshold, verbose=False,
+                    classes=class_ids, imgsz=imgsz,
+                )[0]
+                if low_results.boxes is not None:
+                    for box in low_results.boxes:
+                        c = float(box.conf[0])
+                        if c < conf_thresh:
+                            cid = int(box.cls[0])
+                            x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+                            low_conf_log.append({
+                                "frame": frame_num,
+                                "timestamp": datetime.now().isoformat(),
+                                "class": low_results.names[cid],
+                                "confidence": c,
+                                "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                            })
+
+            # Store every detection so we can create CSV logs and analytics charts later.
+            ts = datetime.now().isoformat()
+            for item in detected:
+                track_id = item["track_id"]
+                speed_px_s = None
+                line_crossed = False
+
+                if track_id is not None:
+                    unique_ids.add(track_id)
+                    unique_ids_by_class[item["class"]].add(track_id)
+                    prev = track_history.get(track_id)
+                    if prev:
+                        dt = max(ts_to_seconds(ts) - prev["timestamp_s"], 1e-6)
+                        dx = item["center_x"] - prev["center_x"]
+                        dy = item["center_y"] - prev["center_y"]
+                        speed_px_s = float((dx * dx + dy * dy) ** 0.5 / dt)
+
+                        prev_side = prev["center_y"] < line_y_position
+                        curr_side = item["center_y"] < line_y_position
+                        if prev_side != curr_side and track_id not in line_cross_ids:
+                            line_cross_ids.add(track_id)
+                            line_cross_count += 1
+                            line_crossed = True
+
+                    track_history[track_id] = {
+                        "center_x": item["center_x"],
+                        "center_y": item["center_y"],
+                        "timestamp_s": ts_to_seconds(ts),
+                    }
+
+                    # Record position for motion trail drawing
+                    if trail_length > 0:
+                        track_positions[track_id].append(
+                            (item["center_x"], item["center_y"], item["class_id"])
+                        )
+
+                    # Keep the highest-confidence crop for each tracked object
+                    if mode == 1:
+                        prev_best = best_frames.get(track_id)
+                        if prev_best is None or item["confidence"] > prev_best["conf"]:
+                            x1c = max(0, item["x1"])
+                            y1c = max(0, item["y1"])
+                            x2c = min(frame.shape[1], item["x2"])
+                            y2c = min(frame.shape[0], item["y2"])
+                            crop = frame[y1c:y2c, x1c:x2c]
+                            if crop.size > 0:
+                                best_frames[track_id] = {
+                                    "conf": item["confidence"],
+                                    "crop": crop.copy(),
+                                    "class": item["class"],
+                                }
+
+                    if auto_snapshot_classes and item["class"] in auto_snapshot_classes and track_id not in snapshot_ids:
+                        snapshot_path = os.path.join(
+                            snapshots_dir,
+                            f"{item['class'].replace(' ', '_')}_id{track_id}_{timestamp}_{frame_num}.jpg",
+                        )
+                        cv2.imwrite(snapshot_path, frame)
+                        print(f"\n[INFO] Auto snapshot -> {snapshot_path}")
+                        snapshot_ids.add(track_id)
+
+                elif auto_snapshot_classes and item["class"] in auto_snapshot_classes:
+                    snapshot_path = os.path.join(
+                        snapshots_dir,
+                        f"{item['class'].replace(' ', '_')}_frame{frame_num}_{timestamp}.jpg",
+                    )
+                    cv2.imwrite(snapshot_path, frame)
+                    print(f"\n[INFO] Auto snapshot -> {snapshot_path}")
+
+                item["line_crossed"] = line_crossed
+                item["speed_px_s"] = speed_px_s
+                detection_log.append({
+                    "frame": frame_num,
+                    "timestamp": ts,
+                    "class": item["class"],
+                    "confidence": item["confidence"],
+                    "track_id": track_id,
+                    "center_x": item["center_x"],
+                    "center_y": item["center_y"],
+                    "line_crossed": line_crossed,
+                    "speed_px_s": speed_px_s,
+                })
+
+            # FPS is computed over a rolling window so the number is stable instead of
+            # jumping wildly frame-to-frame.
+            fps_buffer.append(1.0 / max(time.perf_counter() - t_frame, 1e-6))
+            fps = float(np.mean(fps_buffer))
+
+            # Print video progress every 30 frames (mode 2 only)
+            if mode == 2 and frame_num % 30 == 0 and total_frames > 0:
+                pct = frame_num / total_frames * 100
+                print(f"\r[INFO] {frame_num}/{total_frames} ({pct:.1f}%)  FPS:{fps:.1f}  Objects:{len(detected)}", end="")
+
+            if show_speed and mode == 1:
+                for item in detected:
+                    if item["track_id"] is None or item["speed_px_s"] is None:
+                        continue
+                    cv2.putText(
+                        frame,
+                        f"{item['speed_px_s']:.0f}px/s",
+                        (item["x1"], max(15, item["y1"] - 24)),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.45,
+                        (255, 255, 255),
+                        1,
+                        cv2.LINE_AA,
+                    )
+
+            stats = None
+            if mode == 1:
+                stats = {
+                    "unique_ids": len(unique_ids),
+                    "line_cross_count": line_cross_count,
+                }
+
+            # Draw motion trails before HUD so trails appear behind the overlay
+            if trail_length > 0 and mode == 1:
+                frame = draw_trails(frame, track_positions, colors, model.names)
+
+            # Build per-class count from this frame's detections for the live HUD
+            class_counts = {}
+            for item in detected:
+                class_counts[item["class"]] = class_counts.get(item["class"], 0) + 1
+
+            frame = draw_hud(frame, fps, inf_ms, len(detected), conf_thresh, mode, stats=stats, class_counts=class_counts)
+
+            # Video writing is optional and happens on a background thread when enabled.
+            if writer:
+                writer.write(frame)
+
+            cv2.imshow(f"YOLOv8 -- Mode {mode} (Q to quit)", frame)
+
+            key = cv2.waitKey(1) & 0xFF
+            if key in (ord("q"), 27):
+                break
+            elif key == ord("s"):
+                snap = os.path.join(BASE_DIR, f"snapshot_{timestamp}.jpg")
+                cv2.imwrite(snap, frame)
+                print(f"\n[INFO] Snapshot -> {snap}")
+            elif key == ord("g"):
+                save_chart(pd.DataFrame(detection_log),
+                           os.path.join(BASE_DIR, f"chart_{timestamp}.png"))
+            elif key in (ord("+"), ord("=")):
+                conf_thresh = min(0.95, round(conf_thresh + 0.05, 2))
+                print(f"\n[INFO] Conf -> {conf_thresh:.2f}")
+            elif key == ord("-"):
+                conf_thresh = max(0.05, round(conf_thresh - 0.05, 2))
+                print(f"\n[INFO] Conf -> {conf_thresh:.2f}")
+    finally:
+        cap.release()
+        if writer:
+            writer.release()
+        cv2.destroyAllWindows()
+
+    # Save CSV log + chart on exit
+    if detection_log:
+        df       = pd.DataFrame(detection_log)
+        csv_path = os.path.join(BASE_DIR, f"detection_log_{timestamp}.csv")
+        df.to_csv(csv_path, index=False)
+        print(f"\n[INFO] Log saved -> {csv_path}")
+        save_chart(df, os.path.join(BASE_DIR, f"detection_chart_{timestamp}.png"))
+        print_summary(df)
+        if mode == 1:
+            print(f"[INFO] Unique tracked IDs -> {len(unique_ids)}")
+            print(f"[INFO] Line crossings     -> {line_cross_count}")
+            if unique_ids_by_class:
+                print("[INFO] Unique IDs by class:")
+                for class_name, ids in sorted(unique_ids_by_class.items()):
+                    print(f"       {class_name}: {len(ids)}")
+
+    # Save best-frame crops for each tracked object (Mode 1 only)
+    if best_frames:
+        best_dir = os.path.join(BASE_DIR, f"best_frames_{timestamp}")
+        os.makedirs(best_dir, exist_ok=True)
+        for tid, info in best_frames.items():
+            fname = f"id{tid}_{info['class'].replace(' ', '_')}_conf{info['conf']:.2f}.jpg"
+            cv2.imwrite(os.path.join(best_dir, fname), info["crop"])
+        print(f"[INFO] Best-frame crops saved -> {best_dir}/ ({len(best_frames)} objects)")
+
+    # Save low-confidence / borderline detections to a separate CSV for review
+    if low_conf_log:
+        lc_path = os.path.join(BASE_DIR, f"low_conf_log_{timestamp}.csv")
+        pd.DataFrame(low_conf_log).to_csv(lc_path, index=False)
+        print(f"[INFO] Low-confidence log saved -> {lc_path} ({len(low_conf_log)} borderline detections)")
 
 
-# ── Main ───────────────────────────────────────────────────────────────────────
+# ══════════════════════════════════════════════════════════════════════════════
+# SECTION 7: CLI ENTRY POINT
+# ══════════════════════════════════════════════════════════════════════════════
+#
+def load_config(config_path: str) -> dict:
+    """
+    Load a YAML config file and return it as a flat dict of CLI argument names
+    to values. This lets users save their preferred settings instead of typing
+    long CLI commands every time.
+
+    Example config.yaml:
+        mode: 1
+        model: yolov8m
+        conf: 0.4
+        trails: true
+        trail_length: 50
+        preset: everyday
+    """
+    import yaml
+    with open(config_path, "r") as f:
+        raw = yaml.safe_load(f) or {}
+    # Normalize keys: YAML uses underscores, argparse uses hyphens
+    return {k.replace("_", "-"): v for k, v in raw.items()}
+
+
+# Entry-point controller:
+#   Parse CLI arguments, validate mode/source, load the model, configure output
+#   writer, and then start the main processing loop.
 def main():
-    parser = argparse.ArgumentParser(description="Real-Time Object Detector: YOLOv3 + YOLOv8")
-    parser.add_argument("--source",     default="0",       help="0=webcam or path to video file")
-    parser.add_argument("--conf",       type=float, default=DEFAULT_CONF, help="Confidence threshold (0-1)")
-    parser.add_argument("--gpu",        action="store_true", help="Use GPU (CUDA for YOLOv8 / OpenCV CUDA for YOLOv3)")
-    parser.add_argument("--save-video", action="store_true", help="Write output video to disk")
-    parser.add_argument("--model",      default="yolov3",
-                        choices=["yolov3", "yolov8n", "yolov8s", "yolov8m", "yolov8l", "yolov8x"],
-                        help="Model: yolov3 (OpenCV DNN) or yolov8* (Ultralytics)")
+    parser = argparse.ArgumentParser(
+        description="YOLOv8 Object Detection -- Two Modes",
+        formatter_class=argparse.RawTextHelpFormatter
+    )
+    parser.add_argument(
+        "--mode", type=int, default=1, choices=[1, 2],
+        help="1 = Webcam + ByteTrack Tracking (default)\n2 = Video file detection"
+    )
+    parser.add_argument(
+        "--source", default="0",
+        help="Mode 1: 0 = default webcam\nMode 2: path to video file (e.g. video.mp4)"
+    )
+    parser.add_argument(
+        "--conf", type=float, default=DEFAULT_CONF,
+        help=f"Confidence threshold 0.0-1.0 (default: {DEFAULT_CONF})"
+    )
+    parser.add_argument(
+        "--model", default="yolov8n",
+        help="Model name or path, e.g. yolov8n, yolov8m.pt, best.pt, model.onnx"
+    )
+    parser.add_argument("--imgsz", type=int, default=640, help="Inference/training image size")
+    parser.add_argument(
+        "--classes", default="",
+        help="Comma-separated classes to detect, e.g. person,cell phone,bottle,car"
+    )
+    parser.add_argument(
+        "--preset", default="",
+        choices=["", "everyday", "traffic", "desk"],
+        help="Focus on a built-in class group for better practical results"
+    )
+    parser.add_argument("--line-y", type=float, default=0.6, help="ROI line position as a fraction of frame height")
+    parser.add_argument("--snapshot-classes", default="", help="Auto-save snapshots for these classes, e.g. person,car")
+    parser.add_argument("--show-speed", action="store_true", help="Overlay estimated speed in pixels/second for tracked IDs")
+    parser.add_argument("--trails", action="store_true", help="Draw motion trails behind tracked objects (Mode 1 only)")
+    parser.add_argument("--trail-length", type=int, default=40, help="Number of past positions per trail (default: 40)")
+    parser.add_argument("--export-onnx", action="store_true", help="Export the chosen model to ONNX and exit")
+    parser.add_argument("--log-low-conf", action="store_true", help="Log borderline/low-confidence detections to separate CSV")
+    parser.add_argument("--low-conf-thresh", type=float, default=0.15, help="Threshold for low-confidence logging (default: 0.15)")
+    parser.add_argument("--threads", type=int, default=0, help="CPU thread count (0 = auto)")
+    parser.add_argument("--io-queue", type=int, default=8, help="Frame queue size for threaded I/O")
+    parser.add_argument("--gpu", action="store_true", help="Use GPU if available")
+    parser.add_argument("--save-video", action="store_true", help="Save output as mp4")
+    parser.add_argument("--config", default="", help="Path to YAML config file (CLI flags override config values)")
     args = parser.parse_args()
 
-    use_yolov8 = args.model.startswith("yolov8")
+    # Merge YAML config (if provided) — CLI flags take precedence over config file
+    if args.config and os.path.exists(args.config):
+        cfg = load_config(args.config)
+        # Set defaults from config, then re-parse so CLI args override
+        parser.set_defaults(**cfg)
+        args = parser.parse_args()
+        print(f"[INFO] Loaded config from {args.config}")
 
-    # ── Load model ──
-    if use_yolov8:
-        yolo8_model, classes, colors = load_yolov8(model_name=args.model + ".pt", use_gpu=args.gpu)
-        if yolo8_model is None:
-            return
-        net = output_layers = None
-    else:
-        net, classes, output_layers, colors = load_model(WEIGHTS, CONFIG, NAMES, use_gpu=args.gpu)
-        yolo8_model = None
+    if args.export_onnx:
+        export_onnx_model(args.model, args.imgsz, args.gpu)
+        return
 
-    # ── Open video source ──
+    # Validate mode 2 source
+    if args.mode == 2 and args.source == "0":
+        print("[ERROR] Mode 2 requires a video file: --source path/to/video.mp4")
+        return
+    if args.mode == 2 and not os.path.exists(args.source):
+        print(f"[ERROR] File not found: {args.source}")
+        return
+
+    configured_threads = configure_runtime_threads(use_gpu=args.gpu, requested_threads=args.threads or None)
+    model, colors = load_model(args.model, use_gpu=args.gpu)
+    class_ids, unresolved = resolve_class_ids(model, args.classes, args.preset or None)
+    snapshot_classes, snapshot_unresolved = resolve_class_names(model, args.snapshot_classes)
+
+    if unresolved:
+        print("[WARN] These classes are not in COCO and will be ignored:")
+        print("       " + ", ".join(unresolved))
+        print("       For example, 'notes' needs custom training.")
+    if snapshot_unresolved:
+        print("[WARN] These snapshot classes are not in COCO and will be ignored:")
+        print("       " + ", ".join(snapshot_unresolved))
+
     source = int(args.source) if args.source.isdigit() else args.source
-    cap    = cv2.VideoCapture(source)
+    cap    = ThreadedVideoCapture(source, queue_size=max(2, args.io_queue)).start()
     if not cap.isOpened():
         print(f"[ERROR] Cannot open source: {args.source}")
         return
 
-    conf_thresh      = args.conf
-    fps_buffer       = deque(maxlen=30)
-    detection_counts = defaultdict(int)
-    detection_log    = []
+    mode_name = "Webcam + Tracking" if args.mode == 1 else f"Video: {args.source}"
+    print(f"\n[INFO] MODE {args.mode} -- {mode_name}")
+    print(f"[INFO] Model: {normalize_model_name(args.model)} | Conf: {args.conf} | GPU: {args.gpu}")
+    print(f"[INFO] IO queue: {max(2, args.io_queue)} | Threads: {configured_threads}")
+    print(f"[INFO] Image size: {args.imgsz} | ROI line: {args.line_y:.2f}")
+    if class_ids is None:
+        print("[INFO] Classes: all COCO classes")
+    else:
+        chosen = ", ".join(model.names[idx] for idx in class_ids)
+        print(f"[INFO] Classes: {chosen}")
+    if snapshot_classes:
+        print(f"[INFO] Auto snapshots: {', '.join(sorted(snapshot_classes))}")
+    print("[INFO] Press Q to quit.\n")
 
     writer = None
-    if args.save_video:
+    if args.save_video or args.mode == 2:
         fourcc   = cv2.VideoWriter_fourcc(*"mp4v")
+        fps_src  = cap.get(cv2.CAP_PROP_FPS) or 25.0
+        w, h     = int(cap.get(3)), int(cap.get(4))
         out_path = os.path.join(BASE_DIR, f"output_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4")
-        writer   = cv2.VideoWriter(out_path, fourcc, 20,
-                                   (int(cap.get(3)), int(cap.get(4))))
-        print(f"[INFO] Saving video -> {out_path}")
+        writer   = ThreadedVideoWriter(out_path, fourcc, fps_src, (w, h))
+        print(f"[INFO] Output video -> {out_path}")
 
-    model_label = args.model.upper()
-    print(f"[INFO] Running {model_label} detection. Press Q or ESC to quit.")
-
-    while True:
-        t_frame = time.perf_counter()
-        ret, frame = cap.read()
-        if not ret:
-            break
-
-        # ── Inference: YOLOv3 or YOLOv8 ──
-        if use_yolov8:
-            frame, detected, inf_time = run_yolov8(frame, yolo8_model, conf_thresh, classes, colors)
-        else:
-            blob                             = preprocess(frame)
-            outs, inf_time                   = run_inference(net, blob, output_layers)
-            boxes, confs, class_ids, indexes = postprocess(outs, frame.shape, conf_thresh)
-            frame, detected                  = draw_detections(frame, boxes, confs,
-                                                               class_ids, indexes, classes, colors)
-
-        # ── Log detections ──
-        ts = datetime.now().isoformat()
-        for label, conf in detected:
-            detection_counts[label] += 1
-            detection_log.append({"timestamp": ts, "class": label,
-                                  "confidence": conf, "model": model_label})
-
-        fps_buffer.append(1.0 / max(time.perf_counter() - t_frame, 1e-6))
-        fps = float(np.mean(fps_buffer))
-        frame = draw_hud(frame, fps, inf_time * 1000, len(detected), conf_thresh)
-
-        # Model badge top-right
-        cv2.putText(frame, model_label, (frame.shape[1] - 110, 22),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 200, 255), 2)
-
-        if writer:
-            writer.write(frame)
-
-        cv2.imshow(f"Object Detection [{model_label}]", frame)
-        key = cv2.waitKey(1) & 0xFF
-
-        if key in (ord("q"), 27):
-            break
-        elif key == ord("s"):
-            snap = os.path.join(BASE_DIR, f"snapshot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpg")
-            cv2.imwrite(snap, frame)
-            print(f"[INFO] Snapshot saved -> {snap}")
-        elif key in (ord("+"), ord("=")):
-            conf_thresh = min(0.95, round(conf_thresh + 0.05, 2))
-            print(f"[INFO] Conf threshold -> {conf_thresh:.2f}")
-        elif key == ord("-"):
-            conf_thresh = max(0.05, round(conf_thresh - 0.05, 2))
-            print(f"[INFO] Conf threshold -> {conf_thresh:.2f}")
-        elif key == ord("g"):
-            df = pd.DataFrame(detection_log)
-            chart_path = os.path.join(BASE_DIR, f"chart_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
-            save_chart(df, chart_path)
-
-    # ── Cleanup ──
-    cap.release()
-    if writer:
-        writer.release()
-    cv2.destroyAllWindows()
-
-    # ── Post-session analytics ──
-    if detection_log:
-        df = pd.DataFrame(detection_log)
-        csv_path = os.path.join(BASE_DIR, f"detection_log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv")
-        df.to_csv(csv_path, index=False)
-        print(f"[INFO] Detection log saved -> {csv_path}")
-        save_chart(df, os.path.join(BASE_DIR, "detection_chart_final.png"))
-        print_summary(df)
+    _run_loop(
+        cap,
+        model,
+        colors,
+        args.conf,
+        args.mode,
+        writer,
+        class_ids=class_ids,
+        imgsz=args.imgsz,
+        line_y_ratio=args.line_y,
+        auto_snapshot_classes=snapshot_classes,
+        show_speed=args.show_speed,
+        trail_length=args.trail_length if args.trails else 0,
+        log_low_conf=args.log_low_conf,
+        low_conf_threshold=args.low_conf_thresh,
+    )
 
 
 if __name__ == "__main__":
     main()
+

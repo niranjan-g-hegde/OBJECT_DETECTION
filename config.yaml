@@ -1,0 +1,22 @@
+# YOLOv8 Object Detection — Default Configuration
+# Usage: python script.py --config config.yaml
+# CLI flags override any values set here.
+
+mode: 1                    # 1 = Webcam + Tracking, 2 = Video file
+source: "0"                # Webcam index or video path
+model: yolov8n             # Model: yolov8n, yolov8s, yolov8m, yolov8l, yolov8x
+conf: 0.5                  # Confidence threshold (0.0 - 1.0)
+imgsz: 640                 # Inference image size
+preset: ""                 # Class preset: everyday, traffic, desk, or ""
+classes: ""                # Comma-separated classes, e.g. "person,car,bottle"
+line_y: 0.6                # ROI line position (fraction of frame height)
+trails: false              # Draw motion trails
+trail_length: 40           # Trail history length (positions)
+show_speed: false          # Show speed overlay
+log_low_conf: false        # Log borderline detections
+low_conf_thresh: 0.15      # Low-confidence logging threshold
+threads: 0                 # CPU threads (0 = auto)
+io_queue: 8                # Frame queue size
+gpu: false                 # Use GPU if available
+save_video: false          # Save output video
+snapshot_classes: ""       # Auto-snapshot classes, e.g. "person,car"

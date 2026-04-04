@@ -1,0 +1,273 @@
+"""
+Unit and integration tests for the YOLOv8 Object Detection pipeline.
+
+Run: python -m pytest tests/ -v
+Or:  python tests/test_detection.py
+
+Tests cover:
+  - Imports and dependencies
+  - Model loading and configuration
+  - Class resolution and aliases
+  - Drawing functions (boxes, HUD, trails)
+  - Analytics (chart, summary)
+  - Config file loading
+  - End-to-end inference on a dummy frame
+"""
+
+import os
+import sys
+import tempfile
+
+import cv2
+import numpy as np
+import pandas as pd
+import pytest
+
+# Add project root to path so we can import the main module
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import YOLO_object_detection_using_opencv_and_python_in_real_time as det
+
+
+# ── Fixtures ──────────────────────────────────────────────────────────────────
+
+@pytest.fixture(scope="session")
+def model_and_colors():
+    """Load the model once for all tests (expensive operation)."""
+    model, colors = det.load_model("yolov8n", use_gpu=False)
+    return model, colors
+
+
+@pytest.fixture
+def dummy_frame():
+    """Create a 640x480 BGR test frame with some color variation."""
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    cv2.rectangle(frame, (100, 100), (300, 350), (0, 255, 0), -1)
+    cv2.circle(frame, (450, 240), 80, (255, 0, 0), -1)
+    return frame
+
+
+@pytest.fixture
+def sample_detections():
+    """Sample detection log entries for analytics tests."""
+    return [
+        {"frame": 1, "timestamp": "2025-01-01T00:00:00", "class": "person",
+         "confidence": 0.92, "track_id": 1, "center_x": 200, "center_y": 200,
+         "line_crossed": False, "speed_px_s": None},
+        {"frame": 1, "timestamp": "2025-01-01T00:00:00", "class": "car",
+         "confidence": 0.85, "track_id": 2, "center_x": 400, "center_y": 300,
+         "line_crossed": False, "speed_px_s": None},
+        {"frame": 2, "timestamp": "2025-01-01T00:00:01", "class": "person",
+         "confidence": 0.88, "track_id": 1, "center_x": 210, "center_y": 205,
+         "line_crossed": True, "speed_px_s": 15.0},
+        {"frame": 2, "timestamp": "2025-01-01T00:00:01", "class": "bottle",
+         "confidence": 0.67, "track_id": 3, "center_x": 100, "center_y": 150,
+         "line_crossed": False, "speed_px_s": None},
+    ]
+
+
+# ── Test: Imports ─────────────────────────────────────────────────────────────
+
+class TestImports:
+    def test_cv2(self):
+        assert cv2.__version__
+
+    def test_numpy(self):
+        assert np.__version__
+
+    def test_pandas(self):
+        assert pd.__version__
+
+    def test_torch(self):
+        import torch
+        assert torch.__version__
+
+    def test_ultralytics(self):
+        from ultralytics import YOLO
+        assert YOLO
+
+
+# ── Test: Model Loading ──────────────────────────────────────────────────────
+
+class TestModelLoading:
+    def test_load_model(self, model_and_colors):
+        model, colors = model_and_colors
+        assert model is not None
+        assert len(model.names) == 80  # COCO classes
+
+    def test_colors_match_classes(self, model_and_colors):
+        model, colors = model_and_colors
+        assert len(colors) == len(model.names)
+
+    def test_normalize_model_name(self):
+        assert det.normalize_model_name("yolov8n") == "yolov8n.pt"
+        assert det.normalize_model_name("yolov8m.pt") == "yolov8m.pt"
+        assert det.normalize_model_name("best.pt") == "best.pt"
+        assert det.normalize_model_name("model") == "model.pt"
+
+
+# ── Test: Class Resolution ────────────────────────────────────────────────────
+
+class TestClassResolution:
+    def test_resolve_all_classes(self, model_and_colors):
+        model, _ = model_and_colors
+        ids, warns = det.resolve_class_ids(model, None, None)
+        assert ids is None
+        assert warns == []
+
+    def test_resolve_known_classes(self, model_and_colors):
+        model, _ = model_and_colors
+        ids, warns = det.resolve_class_ids(model, "person,car", None)
+        assert len(ids) == 2
+        assert warns == []
+
+    def test_resolve_alias(self, model_and_colors):
+        model, _ = model_and_colors
+        ids, warns = det.resolve_class_ids(model, "mobile", None)
+        assert len(ids) == 1
+        assert warns == []
+
+    def test_resolve_unknown_class_warns(self, model_and_colors):
+        model, _ = model_and_colors
+        ids, warns = det.resolve_class_ids(model, "unicorn", None)
+        assert ids is None
+        assert "unicorn" in warns
+
+    def test_preset(self, model_and_colors):
+        model, _ = model_and_colors
+        ids, warns = det.resolve_class_ids(model, None, "everyday")
+        assert ids is not None
+        assert len(ids) > 5
+
+
+# ── Test: Drawing Functions ───────────────────────────────────────────────────
+
+class TestDrawing:
+    def test_draw_hud_basic(self, dummy_frame):
+        result = det.draw_hud(dummy_frame.copy(), 30.0, 25.0, 3, 0.5, 1)
+        assert result.shape == dummy_frame.shape
+
+    def test_draw_hud_with_stats(self, dummy_frame):
+        stats = {"unique_ids": 5, "line_cross_count": 2}
+        result = det.draw_hud(dummy_frame.copy(), 30.0, 25.0, 3, 0.5, 1, stats=stats)
+        assert result.shape == dummy_frame.shape
+
+    def test_draw_hud_with_class_counts(self, dummy_frame):
+        cc = {"person": 3, "car": 1}
+        result = det.draw_hud(dummy_frame.copy(), 30.0, 25.0, 4, 0.5, 1, class_counts=cc)
+        assert result.shape == dummy_frame.shape
+
+    def test_draw_counting_line(self, dummy_frame):
+        result = det.draw_counting_line(dummy_frame.copy(), 240)
+        assert result.shape == dummy_frame.shape
+
+    def test_draw_trails_empty(self, dummy_frame):
+        result = det.draw_trails(dummy_frame.copy(), {}, [[255, 0, 0]], {0: "person"})
+        assert result.shape == dummy_frame.shape
+
+    def test_draw_trails_with_data(self, dummy_frame):
+        from collections import deque
+        positions = {
+            1: deque([(100, 100, 0), (110, 105, 0), (120, 110, 0), (130, 115, 0)], maxlen=40)
+        }
+        result = det.draw_trails(dummy_frame.copy(), positions, [[255, 0, 0]] * 80, {0: "person"})
+        assert result.shape == dummy_frame.shape
+
+
+# ── Test: Analytics ───────────────────────────────────────────────────────────
+
+class TestAnalytics:
+    def test_save_chart(self, sample_detections, tmp_path):
+        df = pd.DataFrame(sample_detections)
+        chart_path = str(tmp_path / "test_chart.png")
+        det.save_chart(df, chart_path)
+        assert os.path.exists(chart_path)
+        assert os.path.getsize(chart_path) > 1000
+
+    def test_save_chart_empty(self, tmp_path, capsys):
+        df = pd.DataFrame()
+        chart_path = str(tmp_path / "empty_chart.png")
+        det.save_chart(df, chart_path)
+        captured = capsys.readouterr()
+        assert "No detections" in captured.out
+
+    def test_print_summary(self, sample_detections, capsys):
+        df = pd.DataFrame(sample_detections)
+        det.print_summary(df)
+        captured = capsys.readouterr()
+        assert "SESSION SUMMARY" in captured.out
+        assert "Total detections" in captured.out
+
+
+# ── Test: Config Loading ─────────────────────────────────────────────────────
+
+class TestConfig:
+    def test_load_config(self, tmp_path):
+        cfg_file = tmp_path / "test_config.yaml"
+        cfg_file.write_text("mode: 2\nmodel: yolov8m\nconf: 0.4\ntrails: true\n")
+        result = det.load_config(str(cfg_file))
+        assert result["mode"] == 2
+        assert result["model"] == "yolov8m"
+        assert result["conf"] == 0.4
+        assert result["trails"] is True
+
+    def test_config_key_normalization(self, tmp_path):
+        cfg_file = tmp_path / "test_config2.yaml"
+        cfg_file.write_text("trail_length: 60\nlog_low_conf: true\n")
+        result = det.load_config(str(cfg_file))
+        assert result["trail-length"] == 60
+        assert result["log-low-conf"] is True
+
+
+# ── Test: End-to-End Inference ────────────────────────────────────────────────
+
+class TestInference:
+    def test_predict_single_frame(self, model_and_colors, dummy_frame):
+        model, colors = model_and_colors
+        results = model.predict(dummy_frame, conf=0.25, verbose=False)[0]
+        assert results is not None
+
+    def test_draw_boxes_no_detections(self, model_and_colors, dummy_frame):
+        model, colors = model_and_colors
+        results = model.predict(dummy_frame, conf=0.99, verbose=False)[0]
+        frame, detected = det.draw_boxes(dummy_frame.copy(), results, colors, mode=2)
+        assert isinstance(detected, list)
+        assert frame.shape == dummy_frame.shape
+
+    def test_detection_dict_has_class_id(self, model_and_colors):
+        """Verify the class_id field is present (needed for trails)."""
+        model, colors = model_and_colors
+        frame = np.full((480, 640, 3), 128, dtype=np.uint8)
+        results = model.predict(frame, conf=0.1, verbose=False)[0]
+        _, detected = det.draw_boxes(frame, results, colors, mode=2)
+        for item in detected:
+            assert "class_id" in item
+
+
+# ── Test: Utility Functions ───────────────────────────────────────────────────
+
+class TestUtils:
+    def test_ts_to_seconds(self):
+        ts = "2025-04-05T14:30:00"
+        result = det.ts_to_seconds(ts)
+        assert isinstance(result, float)
+        assert result > 0
+
+    def test_configure_runtime_threads(self):
+        threads = det.configure_runtime_threads(use_gpu=False, requested_threads=2)
+        assert threads == 2
+
+    def test_configure_runtime_threads_auto(self):
+        # Note: interop threads can only be set once per process, so we
+        # just verify the function returns a valid thread count.
+        try:
+            threads = det.configure_runtime_threads(use_gpu=False, requested_threads=None)
+        except RuntimeError:
+            threads = os.cpu_count() - 2  # expected default
+        assert threads >= 1
+
+
+# ── Run directly ──────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "--tb=short"])

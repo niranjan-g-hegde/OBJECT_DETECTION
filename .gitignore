@@ -5,12 +5,26 @@ __pycache__/
 
 # Large model weights -- do not commit to git
 *.weights
+*.pt
+
+# Training runs output
+runs/
+
+# Archive of old files
+archive/
+
+# Datasets (training images too large for git)
+datasets/
 
 # Generated outputs
 snapshot_*.jpg
 output_*.mp4
 detection_log_*.csv
+detection_chart_*.png
 chart_*.png
+low_conf_log_*.csv
+best_frames_*/
+snapshots/
 
 # Temp / internal scripts
 _*.py
