@@ -53,17 +53,41 @@ It supports:
 
 ### Mode 1: Webcam + Tracking
 
-- opens the webcam
-- runs `model.track(..., persist=True)`
-- gives each object a stable `track_id`
-- counts unique tracked IDs
-- counts line crossings
+- Opens the webcam (live feed)
+- Runs `model.track(..., persist=True)` — ByteTrack assigns persistent IDs
+- Each object keeps the same Track ID across frames
+- Supports: unique counting, line crossing, zone intrusion, trails, speed estimation
+- Output video saved only if `--save-video` is passed
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 1 --model yolov8m --preset everyday
+```
 
 ### Mode 2: Video File Detection
 
-- reads a video file frame-by-frame
-- runs standard `model.predict(...)`
-- saves annotated output video automatically
+- Reads a video file (mp4, avi, mkv) frame-by-frame
+- Runs `model.predict(...)` — standard per-frame detection, no tracking
+- **Automatically saves** annotated output video (`output_*.mp4`)
+- Shows progress in console: `[INFO] 150/3000 (5.0%) FPS:25.0`
+- Saves CSV log + analytics chart on exit
+
+```powershell
+C:\Users\niran\.local\bin\python3.12.exe YOLO_object_detection_using_opencv_and_python_in_real_time.py --mode 2 --source "C:\path\to\video.mp4" --model yolov8m --preset everyday
+```
+
+### Mode comparison
+
+| | Mode 1 (Webcam) | Mode 2 (Video File) |
+|---|---|---|
+| Source | Webcam (live) | Video file (mp4/avi/mkv) |
+| Inference | `model.track()` | `model.predict()` |
+| Track IDs | ✅ Persistent IDs | ❌ No tracking |
+| Line crossing | ✅ | ❌ (no IDs to track) |
+| Zone intrusion | ✅ | ✅ |
+| Trails | ✅ | ❌ (no IDs) |
+| Speed estimation | ✅ | ❌ (no IDs) |
+| Auto-save video | Only with `--save-video` | **Always** |
+| CSV + Chart | ✅ On exit | ✅ On exit |
 
 ## Core pipeline
 
