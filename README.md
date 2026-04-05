@@ -40,13 +40,15 @@ OBJECT_DETECTION/
 ├── prepare_coco_subset.py   # Download COCO dataset (Step 1)
 ├── expand_dataset.py        # Expand dataset with more images (Step 2)
 ├── config.yaml              # Default YAML configuration
+├── .env.example             # Environment template for API / Docker usage
+├── YOLO_object_detection_using_opencv_and_python_in_real_time.py  # Backward-compatible re-export layer
 ├── tests/test_detection.py  # 59 pytest unit tests
 ├── Dockerfile               # Container build for API server
 ├── docker-compose.yml       # One-command Docker deployment
 ├── datasets/                # Training data (3000 train / 600 val images)
 ├── runs/                    # Ultralytics training outputs
 ├── output/                  # Runtime outputs (videos, logs, charts, snapshots)
-└── legacy/                  # Archived scripts and old outputs
+└── .gitignore               # Keeps generated assets and secrets out of git
 ```
 
 ### Module responsibilities
@@ -135,6 +137,8 @@ python main.py --evaluate --eval-data datasets/custom_objects/data.yaml --model 
 python -m pytest tests/ -v
 ```
 
+For API or Docker usage, copy `.env.example` to `.env` and set `API_TOKEN` before exposing the service.
+
 ## CLI options
 
 | Flag | Example | Purpose |
@@ -198,7 +202,7 @@ Adds more images on top of existing ones. Larger datasets = better model accurac
 python train_custom_yolov8.py --data datasets/custom_objects/data.yaml --model yolov8s.pt --epochs 100
 ```
 
-Training outputs go to `runs/train/custom_objects/`. YOLOv8 has built-in early stopping (patience=50), so 100 epochs is safe.
+Training outputs go to `runs/train/<run-name>/`. YOLOv8 auto-increments the run name if that folder already exists, and built-in early stopping (`patience=50`) keeps longer runs safe.
 
 ### Step 4: Use the trained model
 
