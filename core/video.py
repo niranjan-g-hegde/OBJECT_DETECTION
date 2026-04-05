@@ -178,6 +178,8 @@ class ThreadedVideoWriter:
             return
         self.stopped = True
         self._thread.join(timeout=5.0)  # wait for queue to drain
+        if self._thread.is_alive():
+            print("[WARN] VideoWriter thread did not finish within timeout — some frames may be lost")
         self.writer.release()
         if self.dropped_frames:
             print(f"[WARN] VideoWriter total dropped frames: {self.dropped_frames}")

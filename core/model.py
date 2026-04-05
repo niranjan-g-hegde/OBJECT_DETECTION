@@ -51,8 +51,19 @@ def load_model(model_name: str = "yolov8n.pt", use_gpu: bool = False):
     model_name = normalize_model_name(model_name)
     is_onnx = model_name.endswith(".onnx")
 
+    # Validate model file exists before attempting to load
+    if os.path.sep in model_name or os.path.exists(model_name):
+        if not os.path.isfile(model_name):
+            raise FileNotFoundError(
+                f"Model file not found: {model_name}\n"
+                f"  Download with: yolo detect predict model={os.path.basename(model_name)}"
+            )
+
     # Ultralytics YOLO() auto-detects .pt vs .onnx and loads the right backend
-    model = YOLO(model_name)
+    try:
+        model = YOLO(model_name)
+    except Exception as e:
+        raise RuntimeError(f"Failed to load model '{model_name}': {e}") from e
 
     if is_onnx:
         # ONNX models use onnxruntime — typically 1.5-3x faster on CPU
@@ -82,10 +93,16 @@ def load_model(model_name: str = "yolov8n.pt", use_gpu: bool = False):
 def export_onnx_model(model_name: str, imgsz: int, use_gpu: bool):
     """Export the selected YOLO model to ONNX format for deployment."""
     model_path = normalize_model_name(model_name)
-    export_model = YOLO(model_path)
+    try:
+        export_model = YOLO(model_path)
+    except Exception as e:
+        raise RuntimeError(f"Failed to load model for ONNX export '{model_path}': {e}") from e
     half = use_gpu and torch.cuda.is_available()  # FP16 only on GPU
     print(f"[INFO] Exporting {model_path} -> ONNX | imgsz={imgsz} | half={half}")
-    onnx_path = export_model.export(format="onnx", imgsz=imgsz, dynamic=True, half=half)
+    try:
+        onnx_path = export_model.export(format="onnx", imgsz=imgsz, dynamic=True, half=half)
+    except Exception as e:
+        raise RuntimeError(f"ONNX export failed for '{model_path}': {e}") from e
     print(f"[INFO] ONNX export complete -> {onnx_path}")
 
 
@@ -102,7 +119,10 @@ def evaluate_model(model_name: str, data_yaml: str, imgsz: int, use_gpu: bool):
     Results are printed and saved to CSV.
     """
     model_path = normalize_model_name(model_name)
-    model = YOLO(model_path)
+    try:
+        model = YOLO(model_path)
+    except Exception as e:
+        raise RuntimeError(f"Failed to load model for evaluation '{model_path}': {e}") from e
     device = "cuda" if use_gpu and torch.cuda.is_available() else "cpu"
 
     # Ultralytics .val() runs the full COCO-style evaluation pipeline

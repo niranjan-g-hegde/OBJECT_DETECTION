@@ -7,6 +7,9 @@ __pycache__/
 .vscode/
 .idea/
 
+# Environment secrets — never commit
+.env
+
 # Large model weights -- do not commit to git
 *.weights
 *.pt

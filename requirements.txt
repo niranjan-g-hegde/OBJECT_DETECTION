@@ -1,29 +1,31 @@
 # Core dependencies
-opencv-python==4.13.0.92
-numpy==2.4.4
-pandas==3.0.2
-matplotlib==3.10.8
-pillow==12.2.0
+opencv-python>=4.8.0,<5.0
+numpy>=2.0.0,<3.0
+pandas>=2.0.0,<3.1
+matplotlib>=3.8.0,<4.0
+pillow>=10.0.0,<13.0
 
 # YOLOv8 (Ultralytics) — modern YOLO with training + fine-tuning support
-ultralytics>=8.0.0
+ultralytics>=8.3.0,<9.0
 
 # Config file support
-pyyaml>=6.0
+pyyaml>=6.0,<7.0
 
 # Testing
-pytest>=7.0
+pytest>=7.0,<9.0
 
 # Optional demo UI
-streamlit>=1.41.0
+streamlit>=1.30.0,<2.0
 
 # REST API server
-fastapi>=0.115.0
-uvicorn>=0.34.0
+fastapi>=0.115.0,<1.0
+uvicorn>=0.34.0,<1.0
 python-multipart>=0.0.20
 
 # Optional: GPU acceleration (install manually for your CUDA version)
+# pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
 # torch>=2.0.0
 # torchvision>=0.15.0
+
 # Optional deployment inference (needed for --model *.onnx)
-onnxruntime>=1.20.0
+onnxruntime>=1.17.0,<2.0

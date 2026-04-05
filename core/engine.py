@@ -74,7 +74,7 @@ def run_loop(
     # ── State initialization ────────────────────────────────────────────────
     # FPS is computed as a rolling average over the last FPS_WINDOW frames
     fps_buffer = deque(maxlen=FPS_WINDOW)
-    detection_log = []                             # accumulates all detections for CSV export
+    detection_log = deque(maxlen=500_000)          # capped to prevent unbounded memory growth
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     frame_num = 0
@@ -85,6 +85,7 @@ def run_loop(
     line_cross_ids = set()                         # IDs that already crossed the ROI line
     line_cross_count = 0
     track_history = {}                             # last known position per track ID (for speed calc)
+    track_history_max = 10_000                     # prune stale entries beyond this limit
     track_positions = defaultdict(lambda: deque(maxlen=max(trail_length, 2)))  # trail history per ID
 
     # ── ROI line & zone (lazy-initialized on first frame) ────────────────
@@ -204,6 +205,13 @@ def run_loop(
                         "center_y": item["center_y"],
                         "timestamp_s": ts_to_seconds(ts),
                     }
+
+                    # Prune stale track_history entries periodically to prevent memory growth
+                    if len(track_history) > track_history_max and frame_num % 100 == 0:
+                        active_ids = {d["track_id"] for d in detected if d["track_id"] is not None}
+                        stale = [k for k in track_history if k not in active_ids]
+                        for k in stale[:len(stale) // 2]:
+                            del track_history[k]
 
                     # Store position for trail drawing
                     if trail_length > 0:
@@ -350,7 +358,7 @@ def run_loop(
     # ── 10. SESSION CLEANUP & EXPORT ─────────────────────────────────────
     # Save CSV detection log, analytics chart, and session summary
     if detection_log:
-        df = pd.DataFrame(detection_log)
+        df = pd.DataFrame(list(detection_log))
         csv_path = os.path.join(OUTPUT_DIR, "logs", f"detection_log_{timestamp}.csv")
         try:
             df.to_csv(csv_path, index=False)

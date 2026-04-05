@@ -1,4 +1,5 @@
 # docker-compose up --build
+# Copy .env.example to .env and set API_TOKEN before deploying to production.
 version: "3.9"
 
 services:
@@ -6,10 +7,11 @@ services:
     build: .
     ports:
       - "8000:8000"
+    env_file:
+      - .env
     environment:
       - YOLO_MODEL=yolov8n.pt
       - YOLO_CONF=0.45
-      - API_TOKEN=${API_TOKEN:-}          # set in .env for production
     mem_limit: 4g
     cpus: 2.0
     mem_reservation: 1g

@@ -51,6 +51,8 @@ CONFIDENCE   = float(os.getenv("YOLO_CONF", "0.45"))
 MAX_FILE_MB  = int(os.getenv("MAX_FILE_MB", "50"))
 MAX_FILE_SIZE = MAX_FILE_MB * 1024 * 1024  # bytes
 API_TOKEN    = os.getenv("API_TOKEN", "")  # empty = auth disabled (dev mode)
+if not API_TOKEN:
+    logger.warning("API_TOKEN not set — authentication disabled. Set API_TOKEN env var in production.")
 
 # ---------------------------------------------------------------------------
 # Authentication — bearer token via Authorization header
@@ -122,7 +124,8 @@ async def detect(
     and confidence scores.
     """
     client_ip = request.client.host if request.client else "unknown"
-    logger.info("[DETECT] ip=%s file=%s conf=%.2f", client_ip, file.filename, conf)
+    safe_filename = os.path.basename(file.filename or "unknown") if file.filename else "unknown"
+    logger.info("[DETECT] ip=%s file=%s conf=%.2f", client_ip, safe_filename, conf)
 
     # Read image bytes and enforce file size limit
     contents = await file.read()
@@ -141,6 +144,14 @@ async def detect(
         return JSONResponse(
             status_code=400,
             content={"error": "Could not decode image. Send a valid JPEG or PNG."},
+        )
+
+    # Validate decoded image has expected format (3-channel, 8-bit)
+    if frame.ndim != 3 or frame.shape[2] != 3 or frame.dtype != np.uint8:
+        logger.warning("[REJECT] ip=%s unexpected image format: shape=%s dtype=%s", client_ip, frame.shape, frame.dtype)
+        return JSONResponse(
+            status_code=400,
+            content={"error": "Invalid image format. Expected 3-channel 8-bit image."},
         )
 
     h, w = frame.shape[:2]

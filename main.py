@@ -22,6 +22,7 @@ Live keyboard controls:
 
 import argparse
 import os
+import sys
 from datetime import datetime
 
 import cv2
@@ -94,17 +95,17 @@ def main():
     if args.evaluate:
         if not args.eval_data:
             print("[ERROR] --evaluate requires --eval-data path/to/data.yaml")
-            return
+            sys.exit(1)
         evaluate_model(args.model, args.eval_data, args.imgsz, args.gpu)
         return
 
     # Validate mode 2 source
     if args.mode == 2 and args.source == "0":
         print("[ERROR] Mode 2 requires a video file: --source path/to/video.mp4")
-        return
+        sys.exit(1)
     if args.mode == 2 and not os.path.exists(args.source):
         print(f"[ERROR] File not found: {args.source}")
-        return
+        sys.exit(1)
 
     configured_threads = configure_runtime_threads(use_gpu=args.gpu, requested_threads=args.threads or None)
     model, colors = load_model(args.model, use_gpu=args.gpu)
@@ -125,7 +126,7 @@ def main():
     cap = ThreadedVideoCapture(source, queue_size=max(2, args.io_queue)).start()
     if not cap.isOpened():
         print(f"[ERROR] Cannot open source: {args.source}")
-        return
+        sys.exit(1)
 
     mode_name = "Webcam + Tracking" if args.mode == 1 else f"Video: {args.source}"
     print(f"\n[INFO] MODE {args.mode} -- {mode_name}")
@@ -135,7 +136,7 @@ def main():
     if class_ids is None:
         print("[INFO] Classes: all COCO classes")
     else:
-        chosen = ", ".join(model.names[idx] for idx in class_ids)
+        chosen = ", ".join(model.names[idx] for idx in class_ids if idx in model.names)
         print(f"[INFO] Classes: {chosen}")
     if snapshot_classes:
         print(f"[INFO] Auto snapshots: {', '.join(sorted(snapshot_classes))}")
