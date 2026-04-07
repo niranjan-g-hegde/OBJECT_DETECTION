@@ -114,9 +114,13 @@ def export_onnx_model(model_name: str, imgsz: int, use_gpu: bool):
 def evaluate_model(model_name: str, data_yaml: str, imgsz: int, use_gpu: bool):
     """
     Run model validation to compute standard object detection metrics:
-      mAP@0.5, mAP@0.5:0.95, Precision, Recall.
+      mAP@0.5, mAP@0.5:0.95, Precision, Recall, F1-Score, Fitness.
 
-    Results are printed and saved to CSV.
+    Per-class AP@0.5 and AP@0.5:0.95 are also reported and saved when
+    the dataset provides named class annotations.
+
+    Returns a dict with keys: model, dataset, mAP50, mAP50_95,
+    precision, recall, f1_score, fitness, per_class.
     """
     model_path = normalize_model_name(model_name)
     try:
@@ -129,15 +133,52 @@ def evaluate_model(model_name: str, data_yaml: str, imgsz: int, use_gpu: bool):
     print(f"[INFO] Evaluating {model_path} on {data_yaml} | device={device} | imgsz={imgsz}")
     results = model.val(data=data_yaml, imgsz=imgsz, device=device, verbose=True)
 
-    # Extract the 4 key metrics from the results object
+    # Extract core metrics from the results object
+    precision = float(results.box.mp)
+    recall = float(results.box.mr)
+    map50 = float(results.box.map50)
+    map50_95 = float(results.box.map)
+
+    # F1-score: harmonic mean of precision and recall
+    f1_score = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
+
+    # Fitness score: Ultralytics' weighted composite (0.1 * mAP50 + 0.9 * mAP50:95)
+    fitness = 0.1 * map50 + 0.9 * map50_95
+
     metrics = {
         "model": model_path,
         "dataset": data_yaml,
-        "mAP50": float(results.box.map50),       # mAP at IoU=0.5
-        "mAP50_95": float(results.box.map),       # mAP averaged over IoU 0.5-0.95
-        "precision": float(results.box.mp),        # mean precision across classes
-        "recall": float(results.box.mr),           # mean recall across classes
+        "mAP50": map50,           # mAP at IoU=0.5
+        "mAP50_95": map50_95,     # mAP averaged over IoU 0.5-0.95
+        "precision": precision,    # mean precision across classes
+        "recall": recall,          # mean recall across classes
+        "f1_score": f1_score,      # harmonic mean of precision and recall
+        "fitness": fitness,        # weighted composite: 0.1*mAP50 + 0.9*mAP50_95
     }
+
+    # Per-class metrics (available when the dataset has named classes)
+    per_class_rows = []
+    try:
+        ap50_list = results.box.ap50.tolist() if hasattr(results.box.ap50, "tolist") else list(results.box.ap50)
+        maps_list = results.box.maps.tolist() if hasattr(results.box.maps, "tolist") else list(results.box.maps)
+        class_indices = (
+            results.box.ap_class_index.tolist()
+            if hasattr(results.box.ap_class_index, "tolist")
+            else list(results.box.ap_class_index)
+        )
+        class_names_map = model.names if hasattr(model, "names") else {}
+        for idx, cls_idx in enumerate(class_indices):
+            cls_name = class_names_map.get(int(cls_idx), f"class_{cls_idx}")
+            row = {
+                "model": model_path,
+                "dataset": data_yaml,
+                "class": cls_name,
+                "AP50": round(float(ap50_list[idx]), 4) if idx < len(ap50_list) else None,
+                "AP50_95": round(float(maps_list[idx]), 4) if idx < len(maps_list) else None,
+            }
+            per_class_rows.append(row)
+    except (AttributeError, IndexError, TypeError):
+        pass  # per-class data not available for this model/dataset combination
 
     print("\n" + "=" * 50)
     print("  EVALUATION RESULTS")
@@ -148,10 +189,28 @@ def evaluate_model(model_name: str, data_yaml: str, imgsz: int, use_gpu: bool):
     print(f"  mAP@0.5:0.95: {metrics['mAP50_95']:.4f}")
     print(f"  Precision   : {metrics['precision']:.4f}")
     print(f"  Recall      : {metrics['recall']:.4f}")
+    print(f"  F1-Score    : {metrics['f1_score']:.4f}")
+    print(f"  Fitness     : {metrics['fitness']:.4f}")
+    if per_class_rows:
+        print("\n  Per-class AP:")
+        print(f"  {'Class':<20} {'AP@0.5':>8} {'AP@0.5:0.95':>12}")
+        print("  " + "-" * 42)
+        for row in per_class_rows:
+            ap50_val = f"{row['AP50']:.4f}" if row['AP50'] is not None else "  N/A"
+            ap5095_val = f"{row['AP50_95']:.4f}" if row['AP50_95'] is not None else "        N/A"
+            print(f"  {row['class']:<20} {ap50_val:>8} {ap5095_val:>12}")
     print("=" * 50)
 
-    # Save to CSV so multiple evaluations can be compared over time
+    # Save aggregate metrics to CSV so multiple evaluations can be compared over time
     csv_path = os.path.join(OUTPUT_DIR, "eval", f"eval_results_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv")
     pd.DataFrame([metrics]).to_csv(csv_path, index=False)
     print(f"[INFO] Evaluation results saved -> {csv_path}")
+
+    # Save per-class metrics to a separate CSV when available
+    if per_class_rows:
+        per_class_csv = csv_path.replace("eval_results_", "eval_per_class_", 1)
+        pd.DataFrame(per_class_rows).to_csv(per_class_csv, index=False)
+        print(f"[INFO] Per-class results saved  -> {per_class_csv}")
+
+    metrics["per_class"] = per_class_rows
     return metrics
