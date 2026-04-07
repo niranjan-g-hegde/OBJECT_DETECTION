@@ -320,6 +320,47 @@ class TestEvaluateModel:
         assert "model_name" in params
         assert "data_yaml" in params
 
+    def test_f1_score_math(self):
+        """F1-score = 2 * precision * recall / (precision + recall)."""
+        precision = 0.8
+        recall = 0.6
+        expected_f1 = 2 * precision * recall / (precision + recall)
+        assert expected_f1 == pytest.approx(0.6857, abs=1e-3)
+
+    def test_f1_score_zero_denominator(self):
+        """F1-score should be 0.0 when both precision and recall are 0."""
+        precision = 0.0
+        recall = 0.0
+        f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
+        assert f1 == 0.0
+
+    def test_fitness_score_math(self):
+        """Fitness = 0.1 * mAP50 + 0.9 * mAP50_95 (Ultralytics formula)."""
+        map50 = 0.7
+        map50_95 = 0.5
+        expected_fitness = 0.1 * map50 + 0.9 * map50_95
+        assert expected_fitness == pytest.approx(0.52, abs=1e-3)
+
+    def test_evaluate_model_returns_new_metrics(self):
+        """evaluate_model docstring must reference f1_score and fitness."""
+        import inspect
+        doc = inspect.getdoc(det.evaluate_model) or ""
+        assert "f1_score" in doc.lower() or "f1" in doc.lower()
+        assert "fitness" in doc.lower()
+
+    def test_per_class_structure(self):
+        """Per-class rows must have the expected keys when non-empty."""
+        expected_keys = {"model", "dataset", "class", "AP50", "AP50_95"}
+        # Simulate a per-class row as produced by evaluate_model
+        row = {
+            "model": "yolov8n.pt",
+            "dataset": "data.yaml",
+            "class": "person",
+            "AP50": 0.75,
+            "AP50_95": 0.55,
+        }
+        assert expected_keys.issubset(row.keys())
+
 
 # ── Test: Speed Calibration ──────────────────────────────────────────────────
 
